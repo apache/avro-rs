@@ -24,7 +24,7 @@ use serde::{
     ser::{SerializeMap, SerializeStruct, SerializeStructVariant},
 };
 
-use super::{Config, SchemaAwareSerializer};
+use super::{Config, Encoding, SchemaAwareSerializer};
 use crate::{
     Error, Schema,
     error::Details,
@@ -34,10 +34,10 @@ use crate::{
     },
 };
 
-pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
+pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     writer: &'w mut W,
     record: &'s RecordSchema,
-    config: Config<'s, S>,
+    config: Config<'s, S, E>,
     /// Cache fields received out-of-order
     cache: HashMap<usize, Vec<u8>>,
     /// The position of the current map entry being written
@@ -45,24 +45,29 @@ pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
     /// The field that should be written now.
     field_position: usize,
     bytes_written: usize,
+    /// The union branch this record is written in, it is closed after the record.
+    branch: E::Branch,
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, W, S, E> {
     pub fn new(
         writer: &'w mut W,
         record: &'s RecordSchema,
-        config: Config<'s, S>,
+        config: Config<'s, S, E>,
         bytes_written: Option<usize>,
-    ) -> Self {
-        Self {
+        branch: E::Branch,
+    ) -> Result<Self, Error> {
+        let bytes_written = bytes_written.unwrap_or(0) + E::start_record(writer)?;
+        Ok(Self {
             writer,
             record,
             config,
             cache: HashMap::new(),
             map_position: None,
             field_position: 0,
-            bytes_written: bytes_written.unwrap_or(0),
-        }
+            bytes_written,
+            branch,
+        })
     }
 
     fn field_error(&self, position: usize, error: Error) -> Error {
@@ -105,6 +110,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
         match self.field_position.cmp(&position) {
             Ordering::Equal => {
                 // Field received in the right order
+                self.bytes_written += E::start_record_field(self.writer, position, &field.name)?;
                 self.bytes_written += value
                     .serialize(SchemaAwareSerializer::new(
                         self.writer,
@@ -116,6 +122,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
 
                 // Write any fields that were already received and can now be written
                 while let Some(bytes) = self.cache.remove(&self.field_position) {
+                    let name = &self.record.fields[self.field_position].name;
+                    self.bytes_written +=
+                        E::start_record_field(self.writer, self.field_position, name)?;
                     self.writer.write_all(&bytes).map_err(Details::WriteBytes)?;
                     self.bytes_written += bytes.len();
                     self.field_position += 1;
@@ -168,12 +177,16 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
         while self.field_position != self.record.fields.len() {
             self.serialize_default(self.field_position)?;
         }
+        self.bytes_written += E::end_record(self.writer)?;
+        self.bytes_written += E::end_union_branch(self.writer, self.branch)?;
 
         Ok(self.bytes_written)
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeStruct for RecordSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeStruct
+    for RecordSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
@@ -201,7 +214,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeStruct for RecordSerializer<'
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for RecordSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
+    for RecordSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
@@ -247,8 +262,8 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for RecordSerializer<'s, 
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeStructVariant
-    for RecordSerializer<'s, 'w, W, S>
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeStructVariant
+    for RecordSerializer<'s, 'w, W, S, E>
 {
     type Ok = usize;
     type Error = Error;
