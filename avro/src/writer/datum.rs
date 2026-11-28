@@ -45,6 +45,18 @@ pub struct GenericDatumWriter<'s> {
 
 #[bon]
 impl<'s> GenericDatumWriter<'s> {
+    pub(crate) fn schema(&self) -> &'s Schema {
+        self.schema
+    }
+
+    pub(crate) fn human_readable(&self) -> bool {
+        self.human_readable
+    }
+
+    pub(crate) fn names(&self) -> &NamesRef<'s> {
+        self.resolved.get_names()
+    }
+
     /// Configure a new writer.
     #[builder]
     pub fn new(

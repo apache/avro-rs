@@ -26,6 +26,7 @@ mod union;
 use std::{borrow::Borrow, collections::HashMap, io::Write, marker::PhantomData};
 
 use block::BlockSerializer;
+pub(crate) use encoding::write_raw;
 pub use encoding::{Binary, BlockKind, Encoding};
 use record::RecordSerializer;
 use serde::{Serialize, Serializer, ser::SerializeMap};
