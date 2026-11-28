@@ -621,7 +621,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> Serializer for SchemaAwareSerializer<'
                     self.writer,
                     record,
                     self.config,
-                    len,
+                    None,
                 ))
             }
             Schema::Union(union) => {
@@ -1784,6 +1784,30 @@ mod tests {
             &schema,
             &names,
             r#"Failed to serialize value of type `tuple` using Schema::Duration(FixedSchema { name: Name { name: "duration", .. }, size: 12, .. }): Expected Schema::Record(fields.len() == 12)"#,
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_751_serialize_map_as_record_returns_bytes_written() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Foo",
+            "fields": [
+                {"name": "a", "type": "int"},
+                {"name": "b", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        let names = HashMap::new();
+        assert_serialize(
+            BTreeMap::from([("a", 1), ("b", 2)]),
+            &schema,
+            &names,
+            &[2, 4],
         );
 
         Ok(())
