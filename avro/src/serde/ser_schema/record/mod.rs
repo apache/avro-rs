@@ -17,8 +17,9 @@
 
 mod field_default;
 
-use std::{borrow::Borrow, cmp::Ordering, collections::HashMap, io::Write};
+use std::{borrow::Borrow, cmp::Ordering, io::Write};
 
+use rustc_hash::FxHashMap;
 use serde::{
     Serialize,
     ser::{SerializeMap, SerializeStruct, SerializeStructVariant},
@@ -39,7 +40,7 @@ pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
     record: &'s RecordSchema,
     config: Config<'s, S>,
     /// Cache fields received out-of-order
-    cache: HashMap<usize, Vec<u8>>,
+    cache: FxHashMap<usize, Vec<u8>>,
     /// The position of the current map entry being written
     map_position: Option<usize>,
     /// The field that should be written now.
@@ -58,7 +59,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
             writer,
             record,
             config,
-            cache: HashMap::new(),
+            cache: FxHashMap::default(),
             map_position: None,
             field_position: 0,
             bytes_written: bytes_written.unwrap_or(0),
