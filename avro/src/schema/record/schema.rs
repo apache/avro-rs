@@ -15,9 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::AvroResult;
+use crate::error::Details;
 use crate::schema::{Aliases, Documentation, Name, RecordField};
+use log::warn;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::{Debug, Formatter};
 
 /// A description of a Record schema.
@@ -34,10 +37,13 @@ pub struct RecordSchema {
     /// The set of fields of the schema
     #[builder(default)]
     pub fields: Vec<RecordField>,
-    /// The `lookup` table maps field names to their position in the `Vec`
-    /// of `fields`. When parsed, the field aliases are mapped too, but never
-    /// in place of a field name.
-    #[builder(skip = calculate_lookup_table(&fields))]
+    /// The `lookup` table maps the name of every field, and every alias that refers to exactly
+    /// one field, to the position of the field in `fields`.
+    ///
+    /// A field name always maps to its own field. An alias that is the name of another field, or
+    /// an alias of several fields, is ambiguous and left out. This holds for schemas created by
+    /// the parser or the builder. The builder's `build()` panics if two fields have the same name.
+    #[builder(skip = calculate_lookup_table(&name, &fields).expect("Duplicate field names found"))]
     pub lookup: BTreeMap<String, usize>,
     /// The custom attributes of the schema
     #[builder(default)]
@@ -81,15 +87,61 @@ impl<S: record_schema_builder::State> RecordSchemaBuilder<S> {
     }
 }
 
-/// Calculate the lookup table for the given fields.
-fn calculate_lookup_table(fields: &[RecordField]) -> BTreeMap<String, usize> {
-    let map: BTreeMap<_, _> = fields
+/// Calculate the lookup table for the fields of the record `name`.
+///
+/// Returns [`Details::FieldNameDuplicate`] if two fields have the same name.
+pub(crate) fn calculate_lookup_table(
+    name: &Name,
+    fields: &[RecordField],
+) -> AvroResult<BTreeMap<String, usize>> {
+    let mut lookup: BTreeMap<String, usize> = fields
         .iter()
         .enumerate()
-        .map(|(i, field)| (field.name.clone(), i))
+        .map(|(position, field)| (field.name.clone(), position))
         .collect();
-    assert_eq!(map.len(), fields.len(), "Duplicate field names found");
-    map
+    if lookup.len() < fields.len() {
+        let mut names = HashSet::with_capacity(fields.len());
+        let duplicate = fields
+            .iter()
+            .find(|field| !names.insert(&field.name))
+            .expect("Some name is used twice, as `lookup` has fewer entries than `fields`");
+        return Err(Details::FieldNameDuplicate(duplicate.name.clone()).into());
+    }
+
+    let mut aliases: Vec<(&str, usize)> = fields
+        .iter()
+        .enumerate()
+        .flat_map(|(position, field)| {
+            field
+                .aliases
+                .iter()
+                .map(move |alias| (alias.as_str(), position))
+        })
+        .collect();
+    aliases.sort_unstable();
+    aliases.dedup();
+    for owners in aliases.chunk_by(|a, b| a.0 == b.0) {
+        let alias = owners[0].0;
+        if let [(_, position)] = owners {
+            let owner = *lookup.entry(alias.to_string()).or_insert(*position);
+            if owner != *position {
+                warn!(
+                    "Ignored the alias `{alias}` of `{name}.{}` because it is the name of another field",
+                    fields[*position].name
+                );
+            }
+        } else {
+            let sharing: Vec<String> = owners
+                .iter()
+                .map(|(_, position)| format!("`{}`", fields[*position].name))
+                .collect();
+            warn!(
+                "Ignored the alias `{alias}` because the fields {} of `{name}` share it",
+                sharing.join(", ")
+            );
+        }
+    }
+    Ok(lookup)
 }
 
 #[cfg(test)]
@@ -209,6 +261,68 @@ mod tests {
         assert_eq!(record_schema.fields, fields);
         assert_eq!(record_schema.lookup, expected_lookup);
         assert_eq!(record_schema.attributes.len(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_record_schema_builder_with_field_aliases() -> TestResult {
+        let fields = vec![
+            RecordField::builder()
+                .name("a")
+                .schema(Schema::Int)
+                .aliases(vec![
+                    "old".to_string(),
+                    "shared".to_string(),
+                    "old".to_string(),
+                ])
+                .build(),
+            RecordField::builder()
+                .name("b")
+                .schema(Schema::Int)
+                .aliases(vec!["a".to_string(), "shared".to_string()])
+                .build(),
+        ];
+
+        let record_schema = RecordSchema::builder()
+            .name(Name::new("TestRecord")?)
+            .fields(fields)
+            .build();
+
+        assert_eq!(
+            record_schema.lookup,
+            BTreeMap::from([
+                ("a".to_string(), 0),
+                ("b".to_string(), 1),
+                ("old".to_string(), 0)
+            ])
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_built_and_parsed_record_schema_have_the_same_lookup() -> TestResult {
+        let Schema::Record(parsed) = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "y", "type": "long", "aliases": ["x", "old"]},
+                {"name": "x", "type": "int", "aliases": ["old"]}
+            ]
+        }"#,
+        )?
+        else {
+            panic!("Expected a record schema!");
+        };
+
+        let built = RecordSchema::builder()
+            .name(parsed.name.clone())
+            .fields(parsed.fields.clone())
+            .build();
+
+        assert_eq!(built.lookup, parsed.lookup);
 
         Ok(())
     }

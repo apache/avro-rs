@@ -2974,6 +2974,9 @@ mod tests {
             .build()?
             .write_ser_to_vec(&R { x: 1, y: 2 })?;
         assert_eq!(bytes, [4, 2]);
+        for _ in 0..2 {
+            assert_logged("Ignored the alias `x` of `R.y` because it is the name of another field");
+        }
 
         Ok(())
     }
@@ -2996,12 +2999,44 @@ mod tests {
         };
         assert_eq!(
             record.lookup,
-            BTreeMap::from([
-                ("a".to_string(), 0),
-                ("b".to_string(), 1),
-                ("z".to_string(), 1)
-            ])
+            BTreeMap::from([("a".to_string(), 0), ("b".to_string(), 1)])
         );
+        assert_logged("Ignored the alias `z` because the fields `a`, `b` of `R` share it");
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_built_record_schema_accepts_field_aliases() -> TestResult {
+        use crate::types::{Record, Value};
+
+        let schema = Schema::Record(
+            RecordSchema::builder()
+                .try_name("R")?
+                .fields(vec![
+                    RecordField::builder()
+                        .name("new")
+                        .schema(Schema::Int)
+                        .aliases(vec!["old".to_string()])
+                        .build(),
+                ])
+                .build(),
+        );
+
+        #[derive(Serialize)]
+        struct Old {
+            old: i32,
+        }
+
+        let bytes = GenericDatumWriter::builder(&schema)
+            .build()?
+            .write_ser_to_vec(&Old { old: 7 })?;
+        assert_eq!(bytes, [14]);
+
+        let mut record = Record::new(&schema).expect("a record schema");
+        record.put("old", 7);
+        assert_eq!(record.fields, vec![("new".to_string(), Value::Int(7))]);
+        Value::from(record).validate(&schema)?;
 
         Ok(())
     }

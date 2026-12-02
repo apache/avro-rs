@@ -19,7 +19,7 @@ use crate::error::Details;
 use crate::schema::{
     Alias, Aliases, ArraySchema, DecimalSchema, EnumSchema, FixedSchema, MapSchema, Name, Names,
     NamespaceRef, Precision, RecordField, RecordSchema, Scale, Schema, SchemaKind, UnionSchema,
-    UuidSchema,
+    UuidSchema, record::calculate_lookup_table,
 };
 use crate::util::{JsonValueDescriber, MapHelper};
 use crate::validator::validate_enum_symbol_name;
@@ -549,8 +549,6 @@ impl Parser {
         let aliases =
             self.fix_aliases_namespace(complex.aliases()?, fully_qualified_name.namespace())?;
 
-        let mut lookup = BTreeMap::new();
-
         self.register_resolving_schema(&fully_qualified_name, &aliases);
 
         debug!("Going to parse record schema: {fully_qualified_name:?}");
@@ -569,20 +567,7 @@ impl Parser {
             None => return Err(Details::GetRecordFieldsJson.into()),
         };
 
-        for (position, field) in fields.iter().enumerate() {
-            if let Some(_old) = lookup.insert(field.name.clone(), position) {
-                return Err(Details::FieldNameDuplicate(field.name.clone()).into());
-            }
-        }
-        // Aliases are added after all names, so they can't shadow the name of another field
-        for (position, field) in fields.iter().enumerate() {
-            for alias in &field.aliases {
-                let is_field_name = lookup.get(alias).is_some_and(|&p| fields[p].name == *alias);
-                if !is_field_name {
-                    lookup.insert(alias.clone(), position);
-                }
-            }
-        }
+        let lookup = calculate_lookup_table(&fully_qualified_name, &fields)?;
 
         let schema = Schema::Record(RecordSchema {
             name: fully_qualified_name.clone(),
