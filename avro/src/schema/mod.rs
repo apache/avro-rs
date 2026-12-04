@@ -2923,6 +2923,125 @@ mod tests {
     }
 
     #[test]
+    fn avro_rs_752_field_name_takes_precedence_over_alias() -> TestResult {
+        let alias_after_name = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "x", "type": "int"},
+                {"name": "y", "type": "long", "aliases": ["x"]}
+            ]
+        }"#,
+        )?;
+        let alias_before_name = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "y", "type": "long", "aliases": ["x"]},
+                {"name": "x", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &alias_after_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 0), ("y".to_string(), 1)])
+        );
+        let Schema::Record(record) = &alias_before_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 1), ("y".to_string(), 0)])
+        );
+
+        #[derive(Serialize)]
+        struct R {
+            x: i32,
+            y: i64,
+        }
+
+        let bytes = GenericDatumWriter::builder(&alias_after_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [2, 4]);
+        let bytes = GenericDatumWriter::builder(&alias_before_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [4, 2]);
+        for _ in 0..2 {
+            assert_logged("Ignored the alias `x` of `R.y` because it is the name of another field");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_field_alias_shared_by_fields() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "int", "aliases": ["a", "z"]},
+                {"name": "b", "type": "int", "aliases": ["z"]}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &schema else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("a".to_string(), 0), ("b".to_string(), 1)])
+        );
+        assert_logged("Ignored the alias `z` because the fields `a`, `b` of `R` share it");
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_built_record_schema_accepts_field_aliases() -> TestResult {
+        use crate::types::{Record, Value};
+
+        let schema = Schema::Record(
+            RecordSchema::builder()
+                .try_name("R")?
+                .fields(vec![
+                    RecordField::builder()
+                        .name("new")
+                        .schema(Schema::Int)
+                        .aliases(vec!["old".to_string()])
+                        .build(),
+                ])
+                .build(),
+        );
+
+        #[derive(Serialize)]
+        struct Old {
+            old: i32,
+        }
+
+        let bytes = GenericDatumWriter::builder(&schema)
+            .build()?
+            .write_ser_to_vec(&Old { old: 7 })?;
+        assert_eq!(bytes, [14]);
+
+        let mut record = Record::new(&schema).expect("a record schema");
+        record.put("old", 7);
+        assert_eq!(record.fields, vec![("new".to_string(), Value::Int(7))]);
+        Value::from(record).validate(&schema)?;
+
+        Ok(())
+    }
+
+    #[test]
     fn avro_3735_parse_enum_namespace() -> TestResult {
         let schema = r#"
         {
