@@ -2923,6 +2923,90 @@ mod tests {
     }
 
     #[test]
+    fn avro_rs_752_field_name_takes_precedence_over_alias() -> TestResult {
+        let alias_after_name = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "x", "type": "int"},
+                {"name": "y", "type": "long", "aliases": ["x"]}
+            ]
+        }"#,
+        )?;
+        let alias_before_name = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "y", "type": "long", "aliases": ["x"]},
+                {"name": "x", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &alias_after_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 0), ("y".to_string(), 1)])
+        );
+        let Schema::Record(record) = &alias_before_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 1), ("y".to_string(), 0)])
+        );
+
+        #[derive(Serialize)]
+        struct R {
+            x: i32,
+            y: i64,
+        }
+
+        let bytes = GenericDatumWriter::builder(&alias_after_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [2, 4]);
+        let bytes = GenericDatumWriter::builder(&alias_before_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [4, 2]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_field_alias_shared_by_fields() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "int", "aliases": ["a", "z"]},
+                {"name": "b", "type": "int", "aliases": ["z"]}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &schema else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([
+                ("a".to_string(), 0),
+                ("b".to_string(), 1),
+                ("z".to_string(), 1)
+            ])
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn avro_3735_parse_enum_namespace() -> TestResult {
         let schema = r#"
         {

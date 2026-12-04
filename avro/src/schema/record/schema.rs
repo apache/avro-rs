@@ -35,7 +35,8 @@ pub struct RecordSchema {
     #[builder(default)]
     pub fields: Vec<RecordField>,
     /// The `lookup` table maps field names to their position in the `Vec`
-    /// of `fields`.
+    /// of `fields`. When parsed, the field aliases are mapped too, but never
+    /// in place of a field name.
     #[builder(skip = calculate_lookup_table(&fields))]
     pub lookup: BTreeMap<String, usize>,
     /// The custom attributes of the schema

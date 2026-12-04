@@ -573,9 +573,14 @@ impl Parser {
             if let Some(_old) = lookup.insert(field.name.clone(), position) {
                 return Err(Details::FieldNameDuplicate(field.name.clone()).into());
             }
-
+        }
+        // Aliases are added after all names, so they can't shadow the name of another field
+        for (position, field) in fields.iter().enumerate() {
             for alias in &field.aliases {
-                lookup.insert(alias.clone(), position);
+                let is_field_name = lookup.get(alias).is_some_and(|&p| fields[p].name == *alias);
+                if !is_field_name {
+                    lookup.insert(alias.clone(), position);
+                }
             }
         }
 
