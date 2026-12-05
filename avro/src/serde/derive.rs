@@ -304,7 +304,7 @@ pub trait AvroSchema {
 ///             named_schemas.insert(name.clone());
 ///             let schema = Schema::Record(RecordSchema::builder()
 ///                 .name(name.clone())
-///                 .fields(Self::get_record_fields_in_ctxt(named_schemas, enclosing_namespace).expect("Impossible!"))
+///                 .fields(Self::get_record_fields_in_ctxt(named_schemas, enclosing_namespace).expect("Impossible!")).expect("Duplicate field name or alias")
 ///                 .build()
 ///             );
 ///             schema
@@ -630,6 +630,7 @@ impl AvroSchemaComponent for core::time::Duration {
                         .expect("Unreachable!"),
                 )
                 .build()
+                .expect("Unreachable!")
         }
     }
 
@@ -817,7 +818,10 @@ impl<const N: usize, T: AvroSchemaComponent> AvroSchemaComponent for [T; N] {
                 }))
                 .collect();
 
-                Schema::record(name).fields(fields).build()
+                Schema::record(name)
+                    .fields(fields)
+                    .build()
+                    .expect("Unreachable!")
             }
         }
     }
@@ -919,7 +923,7 @@ macro_rules! tuple_impls {
                                 .build()
                         }).collect();
 
-                        Schema::record(name).fields(fields).build()
+                        Schema::record(name).fields(fields).build().expect("Unreachable!")
                     }
                 }
             }

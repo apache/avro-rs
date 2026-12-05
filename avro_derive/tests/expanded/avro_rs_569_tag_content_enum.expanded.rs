@@ -77,6 +77,7 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                         .aliases(::std::option::Option::None)
                         .doc(::std::option::Option::None)
                         .fields(fields)
+                        .expect("Duplicate field or alias names detected")
                         .build(),
                 )
             }

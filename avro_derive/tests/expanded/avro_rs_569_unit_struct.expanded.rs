@@ -23,6 +23,7 @@ impl ::apache_avro::AvroSchemaComponent for AbsoluteUnit {
                     .aliases(::std::option::Option::None)
                     .maybe_doc(::std::option::Option::None)
                     .fields(::std::vec::Vec::new())
+                    .expect("Duplicate field or alias names detected")
                     .name(name)
                     .build(),
             )

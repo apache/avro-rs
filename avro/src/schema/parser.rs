@@ -16,10 +16,11 @@
 // under the License.
 
 use crate::error::Details;
+use crate::schema::record::check_fields_and_calculate_lookup_table;
 use crate::schema::{
     Alias, Aliases, ArraySchema, DecimalSchema, EnumSchema, FixedSchema, MapSchema, Name, Names,
     NamespaceRef, Precision, RecordField, RecordSchema, Scale, Schema, SchemaKind, UnionSchema,
-    UuidSchema, record::calculate_lookup_table,
+    UuidSchema,
 };
 use crate::util::{JsonValueDescriber, MapHelper};
 use crate::validator::validate_enum_symbol_name;
@@ -38,6 +39,8 @@ pub(crate) struct Parser {
     input_order: Vec<Name>,
     /// Used to avoid parsing the same schema twice
     parsed_schemas: Names,
+    /// Accept some non-conforming behavior required for compatibility with some SDKs
+    relaxed: bool,
 }
 
 impl Parser {
@@ -45,12 +48,14 @@ impl Parser {
         input_schemas: HashMap<Name, Value>,
         input_order: Vec<Name>,
         parsed_schemas: Names,
+        relaxed: bool,
     ) -> Self {
         Self {
             input_schemas,
             resolving_schemas: HashMap::default(),
             input_order,
             parsed_schemas,
+            relaxed,
         }
     }
 
@@ -567,7 +572,7 @@ impl Parser {
             None => return Err(Details::GetRecordFieldsJson.into()),
         };
 
-        let lookup = calculate_lookup_table(&fully_qualified_name, &fields)?;
+        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, self.relaxed)?;
 
         let schema = Schema::Record(RecordSchema {
             name: fully_qualified_name.clone(),

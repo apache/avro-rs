@@ -57,6 +57,7 @@ impl<'a> ::apache_avro::AvroSchemaComponent for A<'a> {
                             });
                         fields
                     })
+                    .expect("Duplicate field or alias names detected")
                     .name(name)
                     .build(),
             )

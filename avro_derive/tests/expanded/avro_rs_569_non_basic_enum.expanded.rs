@@ -39,6 +39,7 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                     ),
                                 ),
                             )
+                            .expect("Duplicate field or alias names detected")
                             .attributes(
                                 [
                                     (
@@ -72,7 +73,8 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                 )
                                 .expect("Unable to parse `B` as a Name"),
                         )
-                        .build(),
+                        .build()
+                        .expect("Unreachable!"),
                 )
                 .expect("Duplicate names found");
             builder
@@ -84,7 +86,8 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                 )
                                 .expect("Unable to parse `C` as a Name"),
                         )
-                        .build(),
+                        .build()
+                        .expect("Unreachable!"),
                 )
                 .expect("Duplicate names found");
             builder
@@ -96,7 +99,8 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                 )
                                 .expect("Unable to parse `D` as a Name"),
                         )
-                        .build(),
+                        .build()
+                        .expect("Unreachable!"),
                 )
                 .expect("Duplicate names found");
             ::apache_avro::schema::Schema::Union(builder.build())

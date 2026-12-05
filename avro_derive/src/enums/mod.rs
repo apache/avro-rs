@@ -238,7 +238,7 @@ fn variant_to_schema_expr(
                     .map_err(|m| vec![syn::Error::new(variant_span, m)])?;
                     let name_expr = name_expr(&name);
                     Ok(quote! {
-                        ::apache_avro::schema::Schema::record(#name_expr).build()
+                        ::apache_avro::schema::Schema::record(#name_expr).build().expect("Unreachable!")
                     })
                 }
             }
