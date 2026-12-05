@@ -168,10 +168,16 @@ pub fn resolve_names<'s, 'n>(
         })
         | Schema::Duration(FixedSchema { name, .. }) => {
             let fully_qualified_name = name.fully_qualified_name(enclosing_namespace).into_owned();
-            if names.contains_key(&fully_qualified_name)
-                || known_schemata.contains_key(&fully_qualified_name)
+            if let Some(existing) = names
+                .get(&fully_qualified_name)
+                .copied()
+                .or_else(|| known_schemata.get(&fully_qualified_name).copied())
             {
-                Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                if existing == schema {
+                    Ok(())
+                } else {
+                    Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                }
             } else {
                 names.insert(fully_qualified_name, schema);
                 Ok(())
@@ -179,10 +185,16 @@ pub fn resolve_names<'s, 'n>(
         }
         Schema::Record(RecordSchema { name, fields, .. }) => {
             let fully_qualified_name = name.fully_qualified_name(enclosing_namespace).into_owned();
-            if names.contains_key(&fully_qualified_name)
-                || known_schemata.contains_key(&fully_qualified_name)
+            if let Some(existing) = names
+                .get(&fully_qualified_name)
+                .copied()
+                .or_else(|| known_schemata.get(&fully_qualified_name).copied())
             {
-                Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                if existing == schema {
+                    Ok(())
+                } else {
+                    Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                }
             } else {
                 let record_namespace = fully_qualified_name.namespace().map(ToString::to_string);
                 names.insert(fully_qualified_name, schema);
@@ -1024,6 +1036,249 @@ mod tests {
             result.to_string(),
             "Two named schema defined for same fullname: duplicated_name."
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_allow_identical_repeated_decimal_fixed() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "r",
+            "fields": [
+                {
+                    "name": "a",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                },
+                {
+                    "name": "b",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                },
+                {
+                    "name": "c",
+                    "type": [
+                        "null",
+                        {
+                            "type": "fixed",
+                            "name": "decimal_10_2",
+                            "size": 5,
+                            "logicalType": "decimal",
+                            "precision": 10,
+                            "scale": 2
+                        }
+                    ]
+                },
+                {
+                    "name": "d",
+                    "type": "decimal_10_2"
+                }
+            ]
+        }"#,
+        )?;
+
+        let rs = ResolvedSchema::try_from(&schema)?;
+        assert_eq!(rs.get_names().len(), 2);
+        assert!(rs.get_names().contains_key(&Name::new("r")?));
+        assert!(rs.get_names().contains_key(&Name::new("decimal_10_2")?));
+
+        let resolved_owned = ResolvedOwnedSchema::try_from(schema.clone())?;
+        assert_eq!(resolved_owned.get_names().len(), 2);
+
+        let existing_decimal = rs
+            .get_names()
+            .get(&Name::new("decimal_10_2")?)
+            .copied()
+            .unwrap();
+        let mut known_schemata: NamesRef = HashMap::default();
+        known_schemata.insert("decimal_10_2".try_into()?, existing_decimal);
+        let rs_known =
+            ResolvedSchema::new_with_known_schemata(vec![&schema], None, &known_schemata)?;
+        assert_eq!(rs_known.get_names().len(), 1);
+        assert!(rs_known.get_names().contains_key(&Name::new("r")?));
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_allow_identical_repeated_named_types() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Outer",
+            "namespace": "org.example",
+            "fields": [
+                {
+                    "name": "e1",
+                    "type": {
+                        "type": "enum",
+                        "name": "Status",
+                        "symbols": ["ACTIVE", "INACTIVE"]
+                    }
+                },
+                {
+                    "name": "e2",
+                    "type": {
+                        "type": "enum",
+                        "name": "org.example.Status",
+                        "symbols": ["ACTIVE", "INACTIVE"]
+                    }
+                },
+                {
+                    "name": "r1",
+                    "type": {
+                        "type": "record",
+                        "name": "Inner",
+                        "fields": [
+                            {
+                                "name": "id",
+                                "type": {
+                                    "type": "fixed",
+                                    "name": "Uuid16",
+                                    "size": 16,
+                                    "logicalType": "uuid"
+                                }
+                            },
+                            {
+                                "name": "dur",
+                                "type": {
+                                    "type": "fixed",
+                                    "name": "Dur12",
+                                    "size": 12,
+                                    "logicalType": "duration"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "name": "r2",
+                    "type": {
+                        "type": "record",
+                        "name": "Inner",
+                        "fields": [
+                            {
+                                "name": "id",
+                                "type": {
+                                    "type": "fixed",
+                                    "name": "Uuid16",
+                                    "size": 16,
+                                    "logicalType": "uuid"
+                                }
+                            },
+                            {
+                                "name": "dur",
+                                "type": {
+                                    "type": "fixed",
+                                    "name": "Dur12",
+                                    "size": 12,
+                                    "logicalType": "duration"
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }"#,
+        )?;
+
+        let rs = ResolvedSchema::try_from(&schema)?;
+        assert_eq!(rs.get_names().len(), 5);
+        for name in [
+            "org.example.Outer",
+            "org.example.Status",
+            "org.example.Inner",
+            "org.example.Uuid16",
+            "org.example.Dur12",
+        ] {
+            assert!(rs.get_names().contains_key(&Name::new(name)?));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_reject_differing_repeated_named_definitions() -> TestResult {
+        let cases = [
+            (
+                "decimal_10_2",
+                r#"{
+                    "type": "record",
+                    "name": "r",
+                    "fields": [
+                        {"name": "a", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 2}},
+                        {"name": "b", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 3}}
+                    ]
+                }"#,
+            ),
+            (
+                "fixed_dup",
+                r#"{
+                    "type": "record",
+                    "name": "r",
+                    "fields": [
+                        {"name": "a", "type": {"type": "fixed", "name": "fixed_dup", "size": 5}},
+                        {"name": "b", "type": {"type": "fixed", "name": "fixed_dup", "size": 8}}
+                    ]
+                }"#,
+            ),
+            (
+                "enum_dup",
+                r#"{
+                    "type": "record",
+                    "name": "r",
+                    "fields": [
+                        {"name": "a", "type": {"type": "enum", "name": "enum_dup", "symbols": ["A", "B"]}},
+                        {"name": "b", "type": {"type": "enum", "name": "enum_dup", "symbols": ["A", "C"]}}
+                    ]
+                }"#,
+            ),
+            (
+                "rec_dup",
+                r#"{
+                    "type": "record",
+                    "name": "r",
+                    "fields": [
+                        {"name": "a", "type": {"type": "record", "name": "rec_dup", "fields": [{"name": "x", "type": "int"}]}},
+                        {"name": "b", "type": {"type": "record", "name": "rec_dup", "fields": [{"name": "x", "type": "long"}]}}
+                    ]
+                }"#,
+            ),
+            (
+                "kind_dup",
+                r#"{
+                    "type": "record",
+                    "name": "r",
+                    "fields": [
+                        {"name": "a", "type": {"type": "fixed", "name": "kind_dup", "size": 5}},
+                        {"name": "b", "type": {"type": "enum", "name": "kind_dup", "symbols": ["A"]}}
+                    ]
+                }"#,
+            ),
+        ];
+
+        for (expected_name, raw) in cases {
+            let schema = Schema::parse_str(raw)?;
+            let err = ResolvedSchema::try_from(&schema).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("Two named schema defined for same fullname: {expected_name}.")
+            );
+        }
 
         Ok(())
     }

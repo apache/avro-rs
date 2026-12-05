@@ -46,6 +46,7 @@ use serde::{
 };
 use serde_json::{Map, Value as JsonValue};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt::Formatter;
 use std::num::NonZero;
 use std::{
@@ -858,12 +859,91 @@ impl Schema {
     }
 }
 
-impl Serialize for Schema {
+fn check_or_record_seen<'s>(
+    schema: &'s Schema,
+    fully_qualified_name: &Name,
+    seen: &RefCell<NamesRef<'s>>,
+) -> bool {
+    let mut seen = seen.borrow_mut();
+    if let Some(&existing) = seen.get(fully_qualified_name) {
+        return existing == schema;
+    }
+    seen.insert(fully_qualified_name.clone(), schema);
+    false
+}
+
+struct SchemaSerializer<'a, 's> {
+    schema: &'s Schema,
+    seen: &'a RefCell<NamesRef<'s>>,
+    enclosing_namespace: NamespaceRef<'a>,
+}
+
+impl Serialize for SchemaSerializer<'_, '_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        match &self {
+        self.schema
+            .serialize_with_context(serializer, self.seen, self.enclosing_namespace)
+    }
+}
+
+struct RecordFieldsSerializer<'a, 's> {
+    fields: &'s [RecordField],
+    seen: &'a RefCell<NamesRef<'s>>,
+    enclosing_namespace: NamespaceRef<'a>,
+}
+
+impl Serialize for RecordFieldsSerializer<'_, '_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(self.fields.len()))?;
+        for field in self.fields {
+            seq.serialize_element(&RecordFieldSerializer {
+                field,
+                seen: self.seen,
+                enclosing_namespace: self.enclosing_namespace,
+            })?;
+        }
+        seq.end()
+    }
+}
+
+struct RecordFieldSerializer<'a, 's> {
+    field: &'s RecordField,
+    seen: &'a RefCell<NamesRef<'s>>,
+    enclosing_namespace: NamespaceRef<'a>,
+}
+
+impl Serialize for RecordFieldSerializer<'_, '_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.field.serialize_with_schema(
+            serializer,
+            &SchemaSerializer {
+                schema: &self.field.schema,
+                seen: self.seen,
+                enclosing_namespace: self.enclosing_namespace,
+            },
+        )
+    }
+}
+
+impl Schema {
+    fn serialize_with_context<'s, S>(
+        &'s self,
+        serializer: S,
+        seen: &RefCell<NamesRef<'s>>,
+        enclosing_namespace: NamespaceRef<'_>,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
             Schema::Ref { name } => serializer.serialize_str(&name.fullname(None)),
             Schema::Null => serializer.serialize_str("null"),
             Schema::Boolean => serializer.serialize_str("boolean"),
@@ -876,7 +956,14 @@ impl Serialize for Schema {
             Schema::Array(ArraySchema { items, attributes }) => {
                 let mut map = serializer.serialize_map(Some(2 + attributes.len()))?;
                 map.serialize_entry("type", "array")?;
-                map.serialize_entry("items", items)?;
+                map.serialize_entry(
+                    "items",
+                    &SchemaSerializer {
+                        schema: items,
+                        seen,
+                        enclosing_namespace,
+                    },
+                )?;
                 for (key, value) in attributes {
                     map.serialize_entry(key, value)?;
                 }
@@ -885,7 +972,14 @@ impl Serialize for Schema {
             Schema::Map(MapSchema { types, attributes }) => {
                 let mut map = serializer.serialize_map(Some(2 + attributes.len()))?;
                 map.serialize_entry("type", "map")?;
-                map.serialize_entry("values", types)?;
+                map.serialize_entry(
+                    "values",
+                    &SchemaSerializer {
+                        schema: types,
+                        seen,
+                        enclosing_namespace,
+                    },
+                )?;
                 for (key, value) in attributes {
                     map.serialize_entry(key, value)?;
                 }
@@ -895,7 +989,11 @@ impl Serialize for Schema {
                 let variants = inner.variants();
                 let mut seq = serializer.serialize_seq(Some(variants.len()))?;
                 for v in variants {
-                    seq.serialize_element(v)?;
+                    seq.serialize_element(&SchemaSerializer {
+                        schema: v,
+                        seen,
+                        enclosing_namespace,
+                    })?;
                 }
                 seq.end()
             }
@@ -907,6 +1005,10 @@ impl Serialize for Schema {
                 attributes,
                 lookup: _lookup,
             }) => {
+                let fully_qualified_name = name.fully_qualified_name(enclosing_namespace);
+                if check_or_record_seen(self, &fully_qualified_name, seen) {
+                    return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                }
                 let mut map = serializer.serialize_map(None)?;
                 map.serialize_entry("type", "record")?;
                 if let Some(ref n) = name.namespace() {
@@ -919,7 +1021,14 @@ impl Serialize for Schema {
                 if let Some(aliases) = aliases {
                     map.serialize_entry("aliases", aliases)?;
                 }
-                map.serialize_entry("fields", fields)?;
+                map.serialize_entry(
+                    "fields",
+                    &RecordFieldsSerializer {
+                        fields,
+                        seen,
+                        enclosing_namespace: fully_qualified_name.namespace(),
+                    },
+                )?;
                 for attr in attributes {
                     map.serialize_entry(attr.0, attr.1)?;
                 }
@@ -933,6 +1042,10 @@ impl Serialize for Schema {
                 default,
                 doc,
             }) => {
+                let fully_qualified_name = name.fully_qualified_name(enclosing_namespace);
+                if check_or_record_seen(self, &fully_qualified_name, seen) {
+                    return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                }
                 let mut map = serializer.serialize_map(None)?;
                 map.serialize_entry("type", "enum")?;
                 if let Some(ref n) = name.namespace() {
@@ -956,6 +1069,11 @@ impl Serialize for Schema {
                 map.end()
             }
             Schema::Fixed(fixed_schema) => {
+                let fully_qualified_name =
+                    fixed_schema.name.fully_qualified_name(enclosing_namespace);
+                if check_or_record_seen(self, &fully_qualified_name, seen) {
+                    return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                }
                 let mut map = serializer.serialize_map(None)?;
                 map = fixed_schema.serialize_to_map::<S>(map)?;
                 map.end()
@@ -965,6 +1083,13 @@ impl Serialize for Schema {
                 precision,
                 inner,
             }) => {
+                if let InnerDecimalSchema::Fixed(fixed_schema) = inner {
+                    let fully_qualified_name =
+                        fixed_schema.name.fully_qualified_name(enclosing_namespace);
+                    if check_or_record_seen(self, &fully_qualified_name, seen) {
+                        return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                    }
+                }
                 let mut map = serializer.serialize_map(None)?;
                 match inner {
                     InnerDecimalSchema::Fixed(fixed_schema) => {
@@ -987,6 +1112,13 @@ impl Serialize for Schema {
                 map.end()
             }
             Schema::Uuid(inner) => {
+                if let UuidSchema::Fixed(fixed_schema) = inner {
+                    let fully_qualified_name =
+                        fixed_schema.name.fully_qualified_name(enclosing_namespace);
+                    if check_or_record_seen(self, &fully_qualified_name, seen) {
+                        return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                    }
+                }
                 let mut map = serializer.serialize_map(None)?;
                 match inner {
                     UuidSchema::Bytes => {
@@ -1057,6 +1189,10 @@ impl Serialize for Schema {
                 map.end()
             }
             Schema::Duration(fixed) => {
+                let fully_qualified_name = fixed.name.fully_qualified_name(enclosing_namespace);
+                if check_or_record_seen(self, &fully_qualified_name, seen) {
+                    return serializer.serialize_str(&fully_qualified_name.fullname(None));
+                }
                 let map = serializer.serialize_map(None)?;
 
                 let mut map = fixed.serialize_to_map::<S>(map)?;
@@ -1064,6 +1200,16 @@ impl Serialize for Schema {
                 map.end()
             }
         }
+    }
+}
+
+impl Serialize for Schema {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let seen = RefCell::new(HashMap::new());
+        self.serialize_with_context(serializer, &seen, None)
     }
 }
 
@@ -5447,6 +5593,110 @@ mod tests {
                 schema.canonical_form()
             );
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_serialize_repeated_named_types_as_refs() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "r",
+            "namespace": "org.example",
+            "fields": [
+                {
+                    "name": "a",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                },
+                {
+                    "name": "b",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                },
+                {
+                    "name": "c",
+                    "type": [
+                        "null",
+                        {
+                            "type": "fixed",
+                            "name": "decimal_10_2",
+                            "size": 5,
+                            "logicalType": "decimal",
+                            "precision": 10,
+                            "scale": 2
+                        }
+                    ]
+                },
+                {
+                    "name": "inner1",
+                    "type": {
+                        "type": "record",
+                        "name": "Inner",
+                        "fields": [
+                            {"name": "x", "type": "int"}
+                        ]
+                    }
+                },
+                {
+                    "name": "inner2",
+                    "type": {
+                        "type": "array",
+                        "items": {
+                            "type": "record",
+                            "name": "Inner",
+                            "fields": [
+                                {"name": "x", "type": "int"}
+                            ]
+                        }
+                    }
+                }
+            ]
+        }"#,
+        )?;
+
+        let serialized: JsonValue = serde_json::to_value(&schema)?;
+        let fields = serialized["fields"].as_array().unwrap();
+        assert!(fields[0]["type"].is_object());
+        assert_eq!(fields[1]["type"], json!("org.example.decimal_10_2"));
+        assert_eq!(
+            fields[2]["type"],
+            json!(["null", "org.example.decimal_10_2"])
+        );
+        assert!(fields[3]["type"].is_object());
+        assert_eq!(fields[4]["type"]["items"], json!("org.example.Inner"));
+
+        let reparsed = Schema::parse(serialized)?;
+        assert_eq!(schema.canonical_form(), reparsed.canonical_form());
+        ResolvedSchema::try_from(&reparsed)?;
+
+        // Differing definitions with the same name must not be collapsed into a reference.
+        let conflicting = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "bad",
+            "fields": [
+                {"name": "a", "type": {"type": "fixed", "name": "dup", "size": 5}},
+                {"name": "b", "type": {"type": "fixed", "name": "dup", "size": 8}}
+            ]
+        }"#,
+        )?;
+        let conflicting_json: JsonValue = serde_json::to_value(&conflicting)?;
+        assert!(conflicting_json["fields"][0]["type"].is_object());
+        assert!(conflicting_json["fields"][1]["type"].is_object());
 
         Ok(())
     }
