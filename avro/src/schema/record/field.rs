@@ -182,16 +182,18 @@ impl RecordField {
             _ => false,
         }
     }
-}
-
-impl Serialize for RecordField {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    pub(crate) fn serialize_with_schema<S, T>(
+        &self,
+        serializer: S,
+        schema: &T,
+    ) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
+        T: Serialize + ?Sized,
     {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("name", &self.name)?;
-        map.serialize_entry("type", &self.schema)?;
+        map.serialize_entry("type", schema)?;
 
         if let Some(default) = &self.default {
             map.serialize_entry("default", default)?;
@@ -210,6 +212,15 @@ impl Serialize for RecordField {
         }
 
         map.end()
+    }
+}
+
+impl Serialize for RecordField {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.serialize_with_schema(serializer, &self.schema)
     }
 }
 

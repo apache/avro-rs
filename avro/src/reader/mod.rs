@@ -366,4 +366,101 @@ mod tests {
             panic!("Expected an error in the reading of the codec!");
         }
     }
+
+    #[test]
+    fn avro_rs_708_read_and_write_repeated_named_type_ocf() -> TestResult {
+        use crate::{Decimal, encode::encode, writer::Writer};
+
+        let raw_schema = r#"{
+            "type": "record",
+            "name": "r",
+            "fields": [
+                {
+                    "name": "a",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                },
+                {
+                    "name": "b",
+                    "type": {
+                        "type": "fixed",
+                        "name": "decimal_10_2",
+                        "size": 5,
+                        "logicalType": "decimal",
+                        "precision": 10,
+                        "scale": 2
+                    }
+                }
+            ]
+        }"#;
+
+        let dec_a = Decimal::new([0, 0, 0, 0x04, 0xd2])?;
+        let dec_b = Decimal::new([0, 0, 0, 0x16, 0x2e])?;
+
+        // 1. Read an OCF whose header repeats the full named type definition (as produced by
+        //    PyIceberg / iceberg-rust 0.21).
+        let marker = [0x42u8; 16];
+        let mut metadata = HashMap::new();
+        metadata.insert("avro.schema", Value::Bytes(raw_schema.as_bytes().to_vec()));
+        let mut raw_ocf = Vec::new();
+        raw_ocf.extend_from_slice(b"Obj\x01");
+        encode(
+            &metadata.into(),
+            &Schema::map(Schema::Bytes).build(),
+            &mut raw_ocf,
+        )?;
+        raw_ocf.extend_from_slice(&marker);
+        // Block: 1 object, 10 bytes (two 5-byte fixed decimals)
+        encode(&Value::Long(1), &Schema::Long, &mut raw_ocf)?;
+        encode(&Value::Long(10), &Schema::Long, &mut raw_ocf)?;
+        raw_ocf.extend_from_slice(&[0, 0, 0, 0x04, 0xd2]);
+        raw_ocf.extend_from_slice(&[0, 0, 0, 0x16, 0x2e]);
+        raw_ocf.extend_from_slice(&marker);
+
+        let reader = Reader::new(&raw_ocf[..])?;
+        let values: Vec<Value> = reader.collect::<Result<_, _>>()?;
+        assert_eq!(
+            values,
+            vec![Value::Record(vec![
+                ("a".to_string(), Value::Decimal(dec_a.clone())),
+                ("b".to_string(), Value::Decimal(dec_b.clone())),
+            ])]
+        );
+
+        // 2. Write an OCF using a schema with repeated identical named definitions and verify
+        //    the emitted header deduplicates subsequent uses into references and round-trips.
+        let schema = Schema::parse_str(raw_schema)?;
+        let mut writer = Writer::new(&schema, Vec::new())?;
+        let mut record = Record::new(&schema).unwrap();
+        record.put("a", Value::Decimal(dec_a.clone()));
+        record.put("b", Value::Decimal(dec_b.clone()));
+        writer.append_value(record)?;
+        let written = writer.into_inner()?;
+
+        let reader = Reader::new(&written[..])?;
+        let Schema::Record(writer_record) = reader.writer_schema() else {
+            panic!("expected record writer schema");
+        };
+        assert!(matches!(
+            writer_record.fields[1].schema,
+            Schema::Ref { ref name } if name.fullname(None) == "decimal_10_2"
+        ));
+
+        let roundtripped: Vec<Value> = reader.collect::<Result<_, _>>()?;
+        assert_eq!(
+            roundtripped,
+            vec![Value::Record(vec![
+                ("a".to_string(), Value::Decimal(dec_a)),
+                ("b".to_string(), Value::Decimal(dec_b)),
+            ])]
+        );
+
+        Ok(())
+    }
 }
