@@ -76,11 +76,14 @@ impl<'a, R: Read> Reader<'a, R> {
         reader_schema: Option<&'a Schema>,
         schemata: Option<Vec<&'a Schema>>,
         #[builder(default = is_human_readable())] human_readable: bool,
+        /// Accept some non-conforming behavior required for compatibility with some SDKs
+        #[builder(default)]
+        relaxed: bool,
     ) -> AvroResult<Reader<'a, R>> {
         let schemata =
             schemata.unwrap_or_else(|| reader_schema.map(|rs| vec![rs]).unwrap_or_default());
 
-        let block = Block::new(reader, schemata, human_readable)?;
+        let block = Block::new(reader, schemata, human_readable, relaxed)?;
         let mut reader = Reader {
             block,
             reader_schema,

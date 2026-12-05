@@ -518,6 +518,12 @@ impl Schema {
         parser.parse_str(input)
     }
 
+    /// Create a `Schema` from a string representing a JSON Avro schema.
+    pub fn parse_str_relaxed(input: &str) -> Result<Schema, Error> {
+        let mut parser = Parser::new(HashMap::new(), Vec::new(), Names::new(), true);
+        parser.parse_str(input)
+    }
+
     /// Create an array of `Schema`'s from a list of named JSON Avro schemas (Record, Enum, and
     /// Fixed).
     ///
@@ -526,6 +532,28 @@ impl Schema {
     ///
     /// If two of the input schemas have the same fullname, an Error will be returned.
     pub fn parse_list(input: impl IntoIterator<Item = impl AsRef<str>>) -> AvroResult<Vec<Schema>> {
+        Self::parse_list_internal(input, false)
+    }
+
+    /// Create an array of `Schema`'s from a list of named JSON Avro schemas (Record, Enum, and
+    /// Fixed).
+    ///
+    /// It is allowed that the schemas have cross-dependencies; these will be resolved
+    /// during parsing.
+    ///
+    /// If two of the input schemas have the same fullname, an Error will be returned.
+    ///
+    /// In `relaxed` mode the parser accepts some non-conforming behavior required for compatibility with some SDKs.
+    pub fn parse_list_relaxed(
+        input: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> AvroResult<Vec<Schema>> {
+        Self::parse_list_internal(input, true)
+    }
+
+    fn parse_list_internal(
+        input: impl IntoIterator<Item = impl AsRef<str>>,
+        relaxed: bool,
+    ) -> AvroResult<Vec<Schema>> {
         let input = input.into_iter();
         let input_len = input.size_hint().0;
         let mut input_schemas: HashMap<Name, JsonValue> = HashMap::with_capacity(input_len);
@@ -557,6 +585,7 @@ impl Schema {
             input_schemas,
             input_order,
             HashMap::with_capacity(input_len),
+            relaxed,
         );
         parser.parse_list()
     }
@@ -576,6 +605,35 @@ impl Schema {
     pub fn parse_str_with_list(
         schema: &str,
         schemata: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> AvroResult<(Schema, Vec<Schema>)> {
+        Self::parse_str_with_list_internal(schema, schemata, false)
+    }
+
+    /// Create a `Schema` from a string representing a JSON Avro schema,
+    /// along with an array of `Schema`'s from a list of named JSON Avro schemas (Record, Enum, and
+    /// Fixed).
+    ///
+    /// It is allowed that the schemas have cross-dependencies; these will be resolved
+    /// during parsing.
+    ///
+    /// If two of the named input schemas have the same fullname, an Error will be returned.
+    ///
+    /// In `relaxed` mode the parser accepts some non-conforming behavior required for compatibility with some SDKs.
+    ///
+    /// # Arguments
+    /// * `schema` - the JSON string of the schema to parse
+    /// * `schemata` - a slice of additional schemas that is used to resolve cross-references
+    pub fn parse_str_with_list_relaxed(
+        schema: &str,
+        schemata: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> AvroResult<(Schema, Vec<Schema>)> {
+        Self::parse_str_with_list_internal(schema, schemata, true)
+    }
+
+    fn parse_str_with_list_internal(
+        schema: &str,
+        schemata: impl IntoIterator<Item = impl AsRef<str>>,
+        relaxed: bool,
     ) -> AvroResult<(Schema, Vec<Schema>)> {
         let schemata = schemata.into_iter();
         let schemata_len = schemata.size_hint().0;
@@ -607,6 +665,7 @@ impl Schema {
             input_schemas,
             input_order,
             HashMap::with_capacity(schemata_len),
+            relaxed,
         );
         parser.parse_input_schemas()?;
 
@@ -633,8 +692,17 @@ impl Schema {
 
     /// Parses an Avro schema from JSON.
     /// Any `Schema::Ref`s must be known in the `names` map.
-    pub(crate) fn parse_with_names(value: JsonValue, names: Names) -> AvroResult<Schema> {
-        let mut parser = Parser::new(HashMap::with_capacity(1), Vec::with_capacity(1), names);
+    pub(crate) fn parse_with_names(
+        value: JsonValue,
+        names: Names,
+        relaxed: bool,
+    ) -> AvroResult<Schema> {
+        let mut parser = Parser::new(
+            HashMap::with_capacity(1),
+            Vec::with_capacity(1),
+            names,
+            relaxed,
+        );
         parser.parse(value, None)
     }
 
@@ -1353,7 +1421,7 @@ mod tests {
                             },
                         ])?))
                         .build(),
-                ])
+                ])?
                 .build(),
         );
 
@@ -2923,6 +2991,170 @@ mod tests {
     }
 
     #[test]
+    fn avro_rs_752_field_name_takes_precedence_over_alias_for_relaxed() -> TestResult {
+        let alias_after_name = Schema::parse_str_relaxed(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "x", "type": "int"},
+                {"name": "y", "type": "long", "aliases": ["x"]}
+            ]
+        }"#,
+        )?;
+        let alias_before_name = Schema::parse_str_relaxed(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "y", "type": "long", "aliases": ["x"]},
+                {"name": "x", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &alias_after_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 0), ("y".to_string(), 1)])
+        );
+        let Schema::Record(record) = &alias_before_name else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([("x".to_string(), 1), ("y".to_string(), 0)])
+        );
+
+        #[derive(Serialize)]
+        struct R {
+            x: i32,
+            y: i64,
+        }
+
+        let bytes = GenericDatumWriter::builder(&alias_after_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [2, 4]);
+        let bytes = GenericDatumWriter::builder(&alias_before_name)
+            .build()?
+            .write_ser_to_vec(&R { x: 1, y: 2 })?;
+        assert_eq!(bytes, [4, 2]);
+        for _ in 0..2 {
+            assert_logged(
+                "Ignored the alias `x` of field `y` because it is the name of another field",
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_field_alias_equals_field_name() -> TestResult {
+        let error = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "int", "aliases": ["a", "z"]}
+            ]
+        }"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Duplicate field alias 'a' at position 0 and 0"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_field_alias_shared_by_fields() -> TestResult {
+        let error = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "int", "aliases": ["z"]},
+                {"name": "b", "type": "int", "aliases": ["z"]}
+            ]
+        }"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Duplicate field alias 'z' at position 0 and 1"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_field_alias_shared_by_fields_relaxed() -> TestResult {
+        let schema = Schema::parse_str_relaxed(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "int", "aliases": ["a", "z"]},
+                {"name": "b", "type": "int", "aliases": ["z"]}
+            ]
+        }"#,
+        )?;
+
+        let Schema::Record(record) = &schema else {
+            panic!("Expected a record schema!");
+        };
+        assert_eq!(
+            record.lookup,
+            BTreeMap::from([
+                ("a".to_string(), 0),
+                ("z".to_string(), 0),
+                ("b".to_string(), 1)
+            ])
+        );
+        assert_logged("Ignored the alias `z` of field `b` because it is the name of another field");
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_built_record_schema_accepts_field_aliases() -> TestResult {
+        use crate::types::{Record, Value};
+
+        let schema = Schema::Record(
+            RecordSchema::builder()
+                .try_name("R")?
+                .fields(vec![
+                    RecordField::builder()
+                        .name("new")
+                        .schema(Schema::Int)
+                        .aliases(vec!["old".to_string()])
+                        .build(),
+                ])?
+                .build(),
+        );
+
+        #[derive(Serialize)]
+        struct Old {
+            old: i32,
+        }
+
+        let bytes = GenericDatumWriter::builder(&schema)
+            .build()?
+            .write_ser_to_vec(&Old { old: 7 })?;
+        assert_eq!(bytes, [14]);
+
+        let mut record = Record::new(&schema).expect("a record schema");
+        record.put("old", 7);
+        assert_eq!(record.fields, vec![("new".to_string(), Value::Int(7))]);
+        Value::from(record).validate(&schema)?;
+
+        Ok(())
+    }
+
+    #[test]
     fn avro_3735_parse_enum_namespace() -> TestResult {
         let schema = r#"
         {
@@ -3431,7 +3663,7 @@ mod tests {
         "#;
 
         match Schema::parse_str(schema_str).map_err(Error::into_details) {
-            Err(Details::FieldNameDuplicate(_)) => (),
+            Err(Details::FieldNameDuplicate { .. }) => (),
             other => {
                 return Err(format!("Expected Details::FieldNameDuplicate, got {other:?}").into());
             }

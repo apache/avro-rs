@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::error::Details;
+use crate::schema::record::check_fields_and_calculate_lookup_table;
 use crate::schema::{
     Alias, Aliases, ArraySchema, DecimalSchema, EnumSchema, FixedSchema, MapSchema, Name, Names,
     NamespaceRef, Precision, RecordField, RecordSchema, Scale, Schema, SchemaKind, UnionSchema,
@@ -38,6 +39,8 @@ pub(crate) struct Parser {
     input_order: Vec<Name>,
     /// Used to avoid parsing the same schema twice
     parsed_schemas: Names,
+    /// Accept some non-conforming behavior required for compatibility with some SDKs
+    relaxed: bool,
 }
 
 impl Parser {
@@ -45,12 +48,14 @@ impl Parser {
         input_schemas: HashMap<Name, Value>,
         input_order: Vec<Name>,
         parsed_schemas: Names,
+        relaxed: bool,
     ) -> Self {
         Self {
             input_schemas,
             resolving_schemas: HashMap::default(),
             input_order,
             parsed_schemas,
+            relaxed,
         }
     }
 
@@ -549,8 +554,6 @@ impl Parser {
         let aliases =
             self.fix_aliases_namespace(complex.aliases()?, fully_qualified_name.namespace())?;
 
-        let mut lookup = BTreeMap::new();
-
         self.register_resolving_schema(&fully_qualified_name, &aliases);
 
         debug!("Going to parse record schema: {fully_qualified_name:?}");
@@ -569,15 +572,7 @@ impl Parser {
             None => return Err(Details::GetRecordFieldsJson.into()),
         };
 
-        for (position, field) in fields.iter().enumerate() {
-            if let Some(_old) = lookup.insert(field.name.clone(), position) {
-                return Err(Details::FieldNameDuplicate(field.name.clone()).into());
-            }
-
-            for alias in &field.aliases {
-                lookup.insert(alias.clone(), position);
-            }
-        }
+        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, self.relaxed)?;
 
         let schema = Schema::Record(RecordSchema {
             name: fully_qualified_name.clone(),

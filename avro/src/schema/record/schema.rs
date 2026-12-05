@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::AvroResult;
+use crate::error::Details;
 use crate::schema::{Aliases, Documentation, Name, RecordField};
+use log::warn;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
@@ -32,11 +35,15 @@ pub struct RecordSchema {
     #[builder(default)]
     pub doc: Documentation,
     /// The set of fields of the schema
-    #[builder(default)]
+    #[builder(default, setters(vis = "", name = fields_internal))]
     pub fields: Vec<RecordField>,
-    /// The `lookup` table maps field names to their position in the `Vec`
-    /// of `fields`.
-    #[builder(skip = calculate_lookup_table(&fields))]
+    /// The `lookup` table maps the name of every field, and every alias that refers to exactly
+    /// one field, to the position of the field in `fields`.
+    ///
+    /// A field name always maps to its own field. An alias that is the name of another field, or
+    /// an alias of several fields, is ambiguous and left out. This holds for schemas created by
+    /// the parser or the builder. The builder's `build()` panics if two fields have the same name.
+    #[builder(default, setters(vis = "", name = lookup_internal))]
     pub lookup: BTreeMap<String, usize>,
     /// The custom attributes of the schema
     #[builder(default)]
@@ -78,17 +85,95 @@ impl<S: record_schema_builder::State> RecordSchemaBuilder<S> {
         let name = name.try_into()?;
         Ok(self.name(name))
     }
+
+    /// The set of fields of the schema
+    pub fn fields(
+        self,
+        fields: Vec<RecordField>,
+    ) -> AvroResult<
+        RecordSchemaBuilder<record_schema_builder::SetLookup<record_schema_builder::SetFields<S>>>,
+    >
+    where
+        <S as record_schema_builder::State>::Fields: record_schema_builder::IsUnset,
+        <S as record_schema_builder::State>::Lookup: record_schema_builder::IsUnset,
+    {
+        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, false)?;
+        Ok(self.fields_internal(fields).lookup_internal(lookup))
+    }
+
+    /// The set of fields of the schema.
+    ///
+    /// Accepts some non-conforming behavior required for compatibility with some SDKs.
+    pub fn fields_relaxed(
+        self,
+        fields: Vec<RecordField>,
+    ) -> AvroResult<
+        RecordSchemaBuilder<record_schema_builder::SetLookup<record_schema_builder::SetFields<S>>>,
+    >
+    where
+        <S as record_schema_builder::State>::Fields: record_schema_builder::IsUnset,
+        <S as record_schema_builder::State>::Lookup: record_schema_builder::IsUnset,
+    {
+        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, true)?;
+        Ok(self.fields_internal(fields).lookup_internal(lookup))
+    }
 }
 
-/// Calculate the lookup table for the given fields.
-fn calculate_lookup_table(fields: &[RecordField]) -> BTreeMap<String, usize> {
-    let map: BTreeMap<_, _> = fields
-        .iter()
-        .enumerate()
-        .map(|(i, field)| (field.name.clone(), i))
-        .collect();
-    assert_eq!(map.len(), fields.len(), "Duplicate field names found");
-    map
+/// Check the field of a record and calculate the lookup table.
+///
+/// When it encounters a duplicate field name it will return a `Details::FieldNameDuplicate` error.
+///
+/// In `relaxed` mode it will ignore duplicate aliases and remove them from the field. In the normal
+/// mode it will return a `Details::FieldAliasDuplicate`.
+pub fn check_fields_and_calculate_lookup_table(
+    mut fields: Vec<RecordField>,
+    relaxed: bool,
+) -> AvroResult<(Vec<RecordField>, BTreeMap<String, usize>)> {
+    let mut lookup = BTreeMap::new();
+    for (position, field) in fields.iter().enumerate() {
+        if let Some(duplicate) = lookup.insert(field.name.clone(), position) {
+            return Err(Details::FieldNameDuplicate {
+                name: field.name.clone(),
+                first_position: duplicate,
+                second_position: position,
+            }
+            .into());
+        }
+    }
+
+    if relaxed {
+        for (position, field) in fields.iter_mut().enumerate() {
+            field.aliases.retain(|alias| {
+                if let Some(duplicate) = lookup.insert(alias.clone(), position) {
+                    // Keep the first occurrence in the map
+                    *lookup.get_mut(alias).expect("Key exists") = duplicate;
+                    warn!(
+                        "Ignored the alias `{alias}` of field `{}` because it is the name of another field",
+                        field.name
+                    );
+                    // Remove this alias from the field
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    } else {
+        for (position, field) in fields.iter().enumerate() {
+            for alias in &field.aliases {
+                if let Some(duplicate) = lookup.insert(alias.clone(), position) {
+                    return Err(Details::FieldAliasDuplicate {
+                        name: alias.clone(),
+                        first_position: duplicate,
+                        second_position: position,
+                    }
+                    .into());
+                }
+            }
+        }
+    }
+
+    Ok((fields, lookup))
 }
 
 #[cfg(test)]
@@ -193,7 +278,7 @@ mod tests {
 
         let record_schema = RecordSchema::builder()
             .name(name.clone())
-            .fields(fields.clone())
+            .fields(fields.clone())?
             .build();
 
         let expected_lookup: BTreeMap<String, usize> =
@@ -208,6 +293,140 @@ mod tests {
         assert_eq!(record_schema.fields, fields);
         assert_eq!(record_schema.lookup, expected_lookup);
         assert_eq!(record_schema.attributes.len(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_record_schema_builder_with_duplicate_field_alias() -> TestResult {
+        let fields = vec![
+            RecordField::builder()
+                .name("a")
+                .schema(Schema::Int)
+                .aliases(vec![
+                    "old".to_string(),
+                    "shared".to_string(),
+                    "old".to_string(),
+                ])
+                .build(),
+        ];
+
+        let Err(error) = RecordSchema::builder()
+            .name(Name::new("TestRecord")?)
+            .fields(fields)
+        else {
+            panic!("Expected an error");
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "Duplicate field alias 'old' at position 0 and 0"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_record_schema_builder_field_alias_conflicts_other_field_name() -> TestResult {
+        let fields = vec![
+            RecordField::builder().name("a").schema(Schema::Int).build(),
+            RecordField::builder()
+                .name("b")
+                .schema(Schema::Int)
+                .aliases(vec!["a".to_string()])
+                .build(),
+        ];
+
+        let Err(error) = RecordSchema::builder()
+            .name(Name::new("TestRecord")?)
+            .fields(fields)
+        else {
+            panic!("Expected an error");
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "Duplicate field alias 'a' at position 0 and 1"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_record_schema_builder_with_field_aliases_relaxed() -> TestResult {
+        let fields = vec![
+            RecordField::builder()
+                .name("a")
+                .schema(Schema::Int)
+                .aliases(vec![
+                    "old".to_string(),
+                    "shared".to_string(),
+                    "old".to_string(),
+                ])
+                .build(),
+            RecordField::builder()
+                .name("b")
+                .schema(Schema::Int)
+                .aliases(vec!["a".to_string(), "shared".to_string()])
+                .build(),
+        ];
+
+        let record_schema = RecordSchema::builder()
+            .name(Name::new("TestRecord")?)
+            .fields_relaxed(fields)?
+            .build();
+
+        assert_eq!(
+            record_schema.lookup,
+            BTreeMap::from([
+                ("a".to_string(), 0),
+                ("old".to_string(), 0),
+                ("shared".to_string(), 0),
+                ("b".to_string(), 1),
+            ])
+        );
+
+        assert_eq!(
+            record_schema.fields,
+            vec![
+                RecordField::builder()
+                    .name("a")
+                    .schema(Schema::Int)
+                    .aliases(vec!["old".to_string(), "shared".to_string(),])
+                    .build(),
+                RecordField::builder()
+                    .name("b")
+                    .schema(Schema::Int)
+                    .aliases(Vec::new())
+                    .build(),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_built_and_parsed_record_schema_have_the_same_lookup_for_relaxed() -> TestResult {
+        let Schema::Record(parsed) = Schema::parse_str_relaxed(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "y", "type": "long", "aliases": ["x", "old"]},
+                {"name": "x", "type": "int", "aliases": ["old"]}
+            ]
+        }"#,
+        )?
+        else {
+            panic!("Expected a record schema!");
+        };
+
+        let built = RecordSchema::builder()
+            .name(parsed.name.clone())
+            .fields_relaxed(parsed.fields.clone())?
+            .build();
+
+        assert_eq!(built.lookup, parsed.lookup);
 
         Ok(())
     }

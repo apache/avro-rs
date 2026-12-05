@@ -51,6 +51,8 @@ pub(super) struct Block<'r, R> {
     pub(super) user_metadata: HashMap<String, Vec<u8>>,
     names_refs: Names,
     human_readable: bool,
+    /// Accept some non-conforming behavior required for compatibility with some SDKs
+    relaxed: bool,
 }
 
 impl<'r, R: Read> Block<'r, R> {
@@ -58,6 +60,7 @@ impl<'r, R: Read> Block<'r, R> {
         reader: R,
         schemata: Vec<&'r Schema>,
         human_readable: bool,
+        relaxed: bool,
     ) -> AvroResult<Block<'r, R>> {
         let mut block = Block {
             reader,
@@ -71,6 +74,7 @@ impl<'r, R: Read> Block<'r, R> {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable,
+            relaxed,
         };
 
         block.read_header()?;
@@ -287,7 +291,8 @@ impl<'r, R: Read> Block<'r, R> {
                 &HashMap::new(),
             )?;
             self.names_refs = names.into_iter().map(|(n, s)| (n, s.clone())).collect();
-            self.writer_schema = Schema::parse_with_names(json, self.names_refs.clone())?;
+            self.writer_schema =
+                Schema::parse_with_names(json, self.names_refs.clone(), self.relaxed)?;
         } else {
             self.writer_schema = Schema::parse(json)?;
             let mut names = HashMap::new();
@@ -435,6 +440,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
+            relaxed: false,
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -469,6 +475,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
+            relaxed: false,
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -499,6 +506,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
+            relaxed: false,
         };
 
         block.read_block_next()?;
@@ -521,6 +529,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
+            relaxed: false,
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -542,6 +551,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
+            relaxed: false,
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
