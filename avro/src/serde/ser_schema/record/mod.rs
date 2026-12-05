@@ -134,14 +134,22 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> RecordSerializer<'s, 'w, W, S> {
                     )?)
                     .map_err(|e| self.field_error(position, e))?;
                 if self.cache.insert(position, bytes).is_some() {
-                    Err(Details::FieldNameDuplicate(field.name.clone()).into())
+                    Err(Details::SerializeDuplicateField {
+                        field_name: field.name.clone(),
+                        record_schema: self.record.clone(),
+                    }
+                    .into())
                 } else {
                     Ok(())
                 }
             }
             Ordering::Greater => {
                 // This field is already written to the writer so we got a duplicate
-                Err(Details::FieldNameDuplicate(field.name.clone()).into())
+                Err(Details::SerializeDuplicateField {
+                    field_name: field.name.clone(),
+                    record_schema: self.record.clone(),
+                }
+                .into())
             }
         }
     }

@@ -479,8 +479,19 @@ pub enum Details {
     #[error("Invalid field name {0}")]
     FieldName(String),
 
-    #[error("Duplicate field name {0}")]
-    FieldNameDuplicate(String),
+    #[error("Duplicate field name '{name}' at position {first_position} and {second_position}")]
+    FieldNameDuplicate {
+        name: String,
+        first_position: usize,
+        second_position: usize,
+    },
+
+    #[error("Duplicate field alias '{name}' at position {first_position} and {second_position}")]
+    FieldAliasDuplicate {
+        name: String,
+        first_position: usize,
+        second_position: usize,
+    },
 
     #[error("Invalid schema name {0}. It must match the regex '{1}'")]
     InvalidSchemaName(String, &'static str),
@@ -639,6 +650,12 @@ pub enum Details {
         field_name: String,
         record_schema: RecordSchema,
         error: String,
+    },
+
+    #[error("'{field_name}' is serialized twice")]
+    SerializeDuplicateField {
+        field_name: String,
+        record_schema: RecordSchema,
     },
 
     #[error("Missing default for skipped field '{field_name}' of schema {schema:?}")]
