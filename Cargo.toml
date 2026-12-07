@@ -44,7 +44,7 @@ log = { default-features = false, version = "0.4.34" }
 pretty_assertions = { default-features = false, version = "1.4.1", features = ["std"] }
 serde = { default-features = false, version = "1.0.229", features = ["std", "derive"] }
 serde_bytes = { default-features = false, version = "0.11.19", features = ["std"] }
-serde_json = { default-features = false, version = "1.0.154", features = ["std"] }
+serde_json = { default-features = false, version = "1.0.157", features = ["std"] }
 uuid = { default-features = false, version = "1.29.0", features = ["serde", "std"] }
 
 [profile.release.package.hello-wasm]
