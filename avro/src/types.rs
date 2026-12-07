@@ -4107,7 +4107,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_and_resolve_duration_from_fixed() -> TestResult {
+    fn avro_rs_763_validate_and_resolve_duration_from_fixed() -> TestResult {
         let schema = Schema::Duration(FixedSchema {
             name: Name::try_from("Fixed")?,
             aliases: None,
