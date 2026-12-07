@@ -713,11 +713,17 @@ impl Value {
                     None
                 }
             }
-            (&Value::Fixed(n, _), &Schema::Duration(_)) => {
+            (Value::Fixed(n, bytes), Schema::Duration(_)) => {
                 let value_path = ValuePath::Value(self, value_path);
-                if n != 12 {
+                if *n != 12 {
                     Some(format!(
                         "Size of {value_path} ({n}) must be exactly 12 for {}",
+                        SchemaPath::Schema(schema, schema_path),
+                    ))
+                } else if bytes.len() != 12 {
+                    Some(format!(
+                        "Payload length of {value_path} ({}) must be exactly 12 for {}",
+                        bytes.len(),
                         SchemaPath::Schema(schema, schema_path),
                     ))
                 } else {
@@ -1133,10 +1139,13 @@ impl Value {
                 if size != 12 {
                     return Err(Details::GetDurationFixedBytes(size).into());
                 }
-                Value::Duration(Duration::from([
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                    bytes[8], bytes[9], bytes[10], bytes[11],
-                ]))
+
+                let bytes: [u8; 12] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Details::GetDurationFixedBytes(bytes.len()))?;
+
+                Value::Duration(Duration::from(bytes))
             }
             other => return Err(Details::ResolveDuration(other).into()),
         })
@@ -4095,5 +4104,31 @@ mod tests {
                 .to_string(),
             "JSON number 18446744073709551615 could not be converted into an Avro value as it's too large"
         );
+    }
+
+    #[test]
+    fn avro_rs_763_validate_and_resolve_duration_from_fixed() -> TestResult {
+        let schema = Schema::Duration(FixedSchema {
+            name: Name::try_from("Fixed")?,
+            aliases: None,
+            doc: None,
+            size: 12,
+            attributes: BTreeMap::new(),
+        });
+
+        let bytes: [u8; 12] = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+        let value = Value::Fixed(12, bytes.to_vec());
+        value.validate(&schema)?;
+        assert_eq!(
+            value.resolve(&schema)?,
+            Value::Duration(Duration::from(bytes))
+        );
+
+        for (size, len) in [(12, 11), (12, 13), (11, 12)] {
+            let value = Value::Fixed(size, vec![0; len]);
+            assert!(value.validate(&schema).is_err());
+            assert!(value.resolve(&schema).is_err());
+        }
+        Ok(())
     }
 }
