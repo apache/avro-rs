@@ -18,36 +18,63 @@
 use crate::AvroResult;
 use crate::error::Details;
 use crate::schema::{Aliases, Documentation, Name, RecordField};
+use crate::util::Quirks;
 use log::warn;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
 /// A description of a Record schema.
-#[derive(bon::Builder, Clone)]
+#[derive(Clone)]
 pub struct RecordSchema {
     /// The name of the schema
     pub name: Name,
     /// The aliases of the schema
-    #[builder(default)]
     pub aliases: Aliases,
     /// The documentation of the schema
-    #[builder(default)]
     pub doc: Documentation,
     /// The set of fields of the schema
-    #[builder(default, setters(vis = "", name = fields_internal))]
     pub fields: Vec<RecordField>,
     /// The `lookup` table maps the name of every field, and every alias that refers to exactly
     /// one field, to the position of the field in `fields`.
-    ///
-    /// A field name always maps to its own field. An alias that is the name of another field, or
-    /// an alias of several fields, is ambiguous and left out. This holds for schemas created by
-    /// the parser or the builder. The builder's `build()` panics if two fields have the same name.
-    #[builder(default, setters(vis = "", name = lookup_internal))]
     pub lookup: BTreeMap<String, usize>,
     /// The custom attributes of the schema
-    #[builder(default)]
     pub attributes: BTreeMap<String, Value>,
+}
+
+#[bon::bon]
+impl RecordSchema {
+    #[builder]
+    pub fn builder(
+        /// The name of the schema
+        name: Name,
+        /// The aliases of the schema
+        #[builder(default)]
+        aliases: Aliases,
+        /// The documentation of the schema
+        #[builder(default)]
+        doc: Documentation,
+        /// The set of fields of the schema
+        #[builder(default)]
+        fields: Vec<RecordField>,
+        /// The custom attributes of the schema
+        #[builder(default)]
+        attributes: BTreeMap<String, Value>,
+        /// Any quirks that need to be allowed
+        #[builder(default)]
+        quirks: Quirks,
+    ) -> AvroResult<Self> {
+        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, quirks)?;
+
+        Ok(Self {
+            name,
+            aliases,
+            doc,
+            fields,
+            lookup,
+            attributes,
+        })
+    }
 }
 
 impl Debug for RecordSchema {
@@ -85,38 +112,6 @@ impl<S: record_schema_builder::State> RecordSchemaBuilder<S> {
         let name = name.try_into()?;
         Ok(self.name(name))
     }
-
-    /// The set of fields of the schema
-    pub fn fields(
-        self,
-        fields: Vec<RecordField>,
-    ) -> AvroResult<
-        RecordSchemaBuilder<record_schema_builder::SetLookup<record_schema_builder::SetFields<S>>>,
-    >
-    where
-        <S as record_schema_builder::State>::Fields: record_schema_builder::IsUnset,
-        <S as record_schema_builder::State>::Lookup: record_schema_builder::IsUnset,
-    {
-        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, false)?;
-        Ok(self.fields_internal(fields).lookup_internal(lookup))
-    }
-
-    /// The set of fields of the schema.
-    ///
-    /// Accepts some non-conforming behavior required for compatibility with some SDKs.
-    pub fn fields_relaxed(
-        self,
-        fields: Vec<RecordField>,
-    ) -> AvroResult<
-        RecordSchemaBuilder<record_schema_builder::SetLookup<record_schema_builder::SetFields<S>>>,
-    >
-    where
-        <S as record_schema_builder::State>::Fields: record_schema_builder::IsUnset,
-        <S as record_schema_builder::State>::Lookup: record_schema_builder::IsUnset,
-    {
-        let (fields, lookup) = check_fields_and_calculate_lookup_table(fields, true)?;
-        Ok(self.fields_internal(fields).lookup_internal(lookup))
-    }
 }
 
 /// Check the field of a record and calculate the lookup table.
@@ -127,7 +122,7 @@ impl<S: record_schema_builder::State> RecordSchemaBuilder<S> {
 /// mode it will return a `Details::FieldAliasDuplicate`.
 pub fn check_fields_and_calculate_lookup_table(
     mut fields: Vec<RecordField>,
-    relaxed: bool,
+    quirks: Quirks,
 ) -> AvroResult<(Vec<RecordField>, BTreeMap<String, usize>)> {
     let mut lookup = BTreeMap::new();
     for (position, field) in fields.iter().enumerate() {
@@ -141,7 +136,7 @@ pub fn check_fields_and_calculate_lookup_table(
         }
     }
 
-    if relaxed {
+    if quirks.duplicate_aliases_is_allowed() {
         for (position, field) in fields.iter_mut().enumerate() {
             field.aliases.retain(|alias| {
                 if let Some(duplicate) = lookup.insert(alias.clone(), position) {
@@ -187,7 +182,7 @@ mod tests {
     fn avro_rs_403_record_schema_builder_no_fields() -> TestResult {
         let name = Name::new("TestRecord")?;
 
-        let record_schema = RecordSchema::builder().name(name.clone()).build();
+        let record_schema = RecordSchema::builder().name(name.clone()).build()?;
 
         assert_eq!(record_schema.name, name);
         assert_eq!(record_schema.aliases, None);
@@ -206,7 +201,7 @@ mod tests {
         let record_schema = RecordSchema::builder()
             .name(name.clone())
             .aliases(Some(vec!["alias_1".try_into()?]))
-            .build();
+            .build()?;
 
         assert_eq!(record_schema.name, name);
         assert_eq!(record_schema.aliases, Some(vec!["alias_1".try_into()?]));
@@ -225,7 +220,7 @@ mod tests {
         let record_schema = RecordSchema::builder()
             .name(name.clone())
             .doc(Some("some_doc".into()))
-            .build();
+            .build()?;
 
         assert_eq!(record_schema.name, name);
         assert_eq!(record_schema.aliases, None);
@@ -250,7 +245,7 @@ mod tests {
         let record_schema = RecordSchema::builder()
             .name(name.clone())
             .attributes(attrs.clone())
-            .build();
+            .build()?;
 
         assert_eq!(record_schema.name, name);
         assert_eq!(record_schema.aliases, None);
@@ -278,8 +273,8 @@ mod tests {
 
         let record_schema = RecordSchema::builder()
             .name(name.clone())
-            .fields(fields.clone())?
-            .build();
+            .fields(fields.clone())
+            .build()?;
 
         let expected_lookup: BTreeMap<String, usize> =
             [("field1_null".into(), 0), ("field2_bool".into(), 1)]
@@ -314,6 +309,7 @@ mod tests {
         let Err(error) = RecordSchema::builder()
             .name(Name::new("TestRecord")?)
             .fields(fields)
+            .build()
         else {
             panic!("Expected an error");
         };
@@ -340,6 +336,7 @@ mod tests {
         let Err(error) = RecordSchema::builder()
             .name(Name::new("TestRecord")?)
             .fields(fields)
+            .build()
         else {
             panic!("Expected an error");
         };
@@ -373,8 +370,9 @@ mod tests {
 
         let record_schema = RecordSchema::builder()
             .name(Name::new("TestRecord")?)
-            .fields_relaxed(fields)?
-            .build();
+            .quirks(Quirks::new().allow_duplicate_aliases())
+            .fields(fields)
+            .build()?;
 
         assert_eq!(
             record_schema.lookup,
@@ -407,7 +405,7 @@ mod tests {
 
     #[test]
     fn avro_rs_752_built_and_parsed_record_schema_have_the_same_lookup_for_relaxed() -> TestResult {
-        let Schema::Record(parsed) = Schema::parse_str_relaxed(
+        let Schema::Record(parsed) = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -416,6 +414,7 @@ mod tests {
                 {"name": "x", "type": "int", "aliases": ["old"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?
         else {
             panic!("Expected a record schema!");
@@ -423,8 +422,9 @@ mod tests {
 
         let built = RecordSchema::builder()
             .name(parsed.name.clone())
-            .fields_relaxed(parsed.fields.clone())?
-            .build();
+            .quirks(Quirks::new().allow_duplicate_aliases())
+            .fields(parsed.fields.clone())
+            .build()?;
 
         assert_eq!(built.lookup, parsed.lookup);
 
@@ -433,12 +433,12 @@ mod tests {
 
     #[test]
     fn avro_rs_419_name_into() -> TestResult {
-        let schema = RecordSchema::builder().try_name("str_slice")?.build();
+        let schema = RecordSchema::builder().try_name("str_slice")?.build()?;
         assert_eq!(schema.name, "str_slice".try_into()?);
 
         let schema = RecordSchema::builder()
             .try_name("String".to_string())?
-            .build();
+            .build()?;
         assert_eq!(schema.name, "String".try_into()?);
 
         Ok(())

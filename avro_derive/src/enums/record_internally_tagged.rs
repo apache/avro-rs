@@ -183,8 +183,8 @@ pub fn to_implementation(
             .name(name)
             .aliases(#enum_aliases)
             .doc(#doc)
-            .fields(fields).expect("Duplicate field or alias names detected")
-            .build()
+            .fields(fields)
+            .build().expect("Duplicate field or alias names detected")
         )
     }};
 

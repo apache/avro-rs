@@ -27,6 +27,7 @@ use block::Block;
 use bon::bon;
 use serde::de::DeserializeOwned;
 
+use crate::util::Quirks;
 use crate::{AvroResult, schema::Schema, types::Value, util::is_human_readable};
 
 /// Main interface for reading Avro formatted values.
@@ -78,12 +79,12 @@ impl<'a, R: Read> Reader<'a, R> {
         #[builder(default = is_human_readable())] human_readable: bool,
         /// Accept some non-conforming behavior required for compatibility with some SDKs
         #[builder(default)]
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<Reader<'a, R>> {
         let schemata =
             schemata.unwrap_or_else(|| reader_schema.map(|rs| vec![rs]).unwrap_or_default());
 
-        let block = Block::new(reader, schemata, human_readable, relaxed)?;
+        let block = Block::new(reader, schemata, human_readable, quirks)?;
         let mut reader = Reader {
             block,
             reader_schema,

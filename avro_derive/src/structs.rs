@@ -65,9 +65,9 @@ fn normal(
             ::apache_avro::schema::RecordSchema::builder()
                 .aliases(#record_aliases)
                 .maybe_doc(#record_doc)
-                .fields(#record_fields_expr).expect("Duplicate field or alias names detected")
+                .fields(#record_fields_expr)
                 .name(name)
-                .build()
+                .build().expect("Duplicate field or alias names detected")
         )
     };
 

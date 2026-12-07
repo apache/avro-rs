@@ -304,8 +304,8 @@ pub trait AvroSchema {
 ///             named_schemas.insert(name.clone());
 ///             let schema = Schema::Record(RecordSchema::builder()
 ///                 .name(name.clone())
-///                 .fields(Self::get_record_fields_in_ctxt(named_schemas, enclosing_namespace).expect("Impossible!")).expect("Duplicate field name or alias")
-///                 .build()
+///                 .fields(Self::get_record_fields_in_ctxt(named_schemas, enclosing_namespace).expect("Impossible!"))
+///                 .build().expect("Duplicate field name or alias")
 ///             );
 ///             schema
 ///         }

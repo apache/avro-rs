@@ -25,6 +25,7 @@ use log::warn;
 use serde::de::DeserializeOwned;
 use serde_json::from_slice;
 
+use crate::util::Quirks;
 use crate::{
     AvroResult, Codec, Error,
     decode::{DecodeContext, decode, decode_internal},
@@ -52,7 +53,7 @@ pub(super) struct Block<'r, R> {
     names_refs: Names,
     human_readable: bool,
     /// Accept some non-conforming behavior required for compatibility with some SDKs
-    relaxed: bool,
+    quirks: Quirks,
 }
 
 impl<'r, R: Read> Block<'r, R> {
@@ -60,7 +61,7 @@ impl<'r, R: Read> Block<'r, R> {
         reader: R,
         schemata: Vec<&'r Schema>,
         human_readable: bool,
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<Block<'r, R>> {
         let mut block = Block {
             reader,
@@ -74,7 +75,7 @@ impl<'r, R: Read> Block<'r, R> {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable,
-            relaxed,
+            quirks,
         };
 
         block.read_header()?;
@@ -292,7 +293,7 @@ impl<'r, R: Read> Block<'r, R> {
             )?;
             self.names_refs = names.into_iter().map(|(n, s)| (n, s.clone())).collect();
             self.writer_schema =
-                Schema::parse_with_names(json, self.names_refs.clone(), self.relaxed)?;
+                Schema::parse_with_names(json, self.names_refs.clone(), self.quirks)?;
         } else {
             self.writer_schema = Schema::parse(json)?;
             let mut names = HashMap::new();
@@ -375,6 +376,7 @@ fn read_codec(metadata: &mut HashMap<String, Value>) -> AvroResult<Codec> {
 mod tests {
     use super::Block;
     use crate::error::Details;
+    use crate::util::Quirks;
     use crate::{Codec, Schema};
     use apache_avro_test_helper::TestResult;
 
@@ -440,7 +442,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
-            relaxed: false,
+            quirks: Quirks::default(),
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -475,7 +477,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
-            relaxed: false,
+            quirks: Quirks::default(),
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -506,7 +508,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
-            relaxed: false,
+            quirks: Quirks::default(),
         };
 
         block.read_block_next()?;
@@ -529,7 +531,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
-            relaxed: false,
+            quirks: Quirks::default(),
         };
 
         let err = block.read_block_next().unwrap_err().into_details();
@@ -551,7 +553,7 @@ mod tests {
             user_metadata: Default::default(),
             names_refs: Default::default(),
             human_readable: false,
-            relaxed: false,
+            quirks: Quirks::default(),
         };
 
         let err = block.read_block_next().unwrap_err().into_details();

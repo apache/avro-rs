@@ -39,7 +39,6 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                     ),
                                 ),
                             )
-                            .expect("Duplicate field or alias names detected")
                             .attributes(
                                 [
                                     (
@@ -60,7 +59,8 @@ impl ::apache_avro::AvroSchemaComponent for NonBasic {
                                     )
                                     .expect("Unable to parse `A` as a Name"),
                             )
-                            .build(),
+                            .build()
+                            .expect("Duplicate field or alias names detected"),
                     ),
                 )
                 .expect("Duplicate names found");

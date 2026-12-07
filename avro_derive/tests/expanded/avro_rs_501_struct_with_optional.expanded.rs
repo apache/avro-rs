@@ -44,9 +44,9 @@ impl ::apache_avro::AvroSchemaComponent for TestOptional {
                             });
                         fields
                     })
-                    .expect("Duplicate field or alias names detected")
                     .name(name)
-                    .build(),
+                    .build()
+                    .expect("Duplicate field or alias names detected"),
             )
         }
     }

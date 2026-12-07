@@ -379,6 +379,7 @@ pub fn encode_to_vec(value: &Value, schema: &Schema) -> AvroResult<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use crate::error::{Details, Error};
+    use crate::util::Quirks;
     use apache_avro_test_helper::TestResult;
     use pretty_assertions::assert_eq;
     use uuid::Uuid;
@@ -1008,7 +1009,7 @@ pub(crate) mod tests {
 
     #[test]
     fn avro_rs_752_encode_record_with_field_alias_shared_by_fields() -> TestResult {
-        let schema = Schema::parse_str_relaxed(
+        let schema = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -1017,6 +1018,7 @@ pub(crate) mod tests {
                 {"name": "b", "type": "int", "aliases": ["z"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
         let value = Value::Record(vec![
             ("a".to_string(), Value::Int(1)),
@@ -1039,7 +1041,7 @@ pub(crate) mod tests {
     #[test]
     fn avro_rs_752_validate_record_with_field_alias_equal_to_another_field_name_relaxed()
     -> TestResult {
-        let schema = Schema::parse_str_relaxed(
+        let schema = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -1048,6 +1050,7 @@ pub(crate) mod tests {
                 {"name": "y", "type": {"type": "fixed", "name": "F4", "size": 4}, "aliases": ["x"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
         let value = Value::Record(vec![
             ("x".to_string(), Value::Fixed(4, vec![1, 2, 3, 4])),
@@ -1062,7 +1065,7 @@ pub(crate) mod tests {
     #[test]
     fn avro_rs_752_encode_record_with_field_alias_equal_to_another_field_name_relaxed() -> TestResult
     {
-        let schema = Schema::parse_str_relaxed(
+        let schema = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -1071,6 +1074,7 @@ pub(crate) mod tests {
                 {"name": "y", "type": ["null", "string"], "aliases": ["x"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
         let value = Value::Record(vec![(
             "x".to_string(),

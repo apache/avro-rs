@@ -19,6 +19,7 @@ use crate::schema::{
     Alias, ArraySchema, EnumSchema, FixedSchema, MapSchema, Name, RecordField, RecordSchema,
     UnionSchema,
 };
+use crate::util::Quirks;
 use crate::{AvroResult, Schema};
 use bon::bon;
 use serde_json::Value as JsonValue;
@@ -106,18 +107,16 @@ impl Schema {
         #[builder(default)] attributes: BTreeMap<String, JsonValue>,
         /// In `relaxed` mode duplicate aliases are accepted to match the implementation of some SDKs.
         #[builder(default)]
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<Self> {
-        let builder = RecordSchema::builder()
+        let record_schema = RecordSchema::builder()
             .name(name)
             .aliases(aliases)
             .doc(doc)
-            .attributes(attributes);
-        let record_schema = if relaxed {
-            builder.fields_relaxed(fields)?.build()
-        } else {
-            builder.fields(fields)?.build()
-        };
+            .attributes(attributes)
+            .quirks(quirks)
+            .fields(fields)
+            .build()?;
         Ok(Schema::Record(record_schema))
     }
 

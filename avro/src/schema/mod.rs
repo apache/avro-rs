@@ -33,6 +33,7 @@ pub use crate::schema::{
     resolve::ResolvedSchema,
     union::{UnionSchema, UnionSchemaBuilder},
 };
+use crate::util::Quirks;
 use crate::{
     AvroResult,
     error::{Details, Error},
@@ -513,14 +514,14 @@ impl Schema {
     }
 
     /// Create a `Schema` from a string representing a JSON Avro schema.
+    #[inline]
     pub fn parse_str(input: &str) -> Result<Schema, Error> {
-        let mut parser = Parser::default();
-        parser.parse_str(input)
+        Self::parse_str_with_quirks(input, Quirks::default())
     }
 
     /// Create a `Schema` from a string representing a JSON Avro schema.
-    pub fn parse_str_relaxed(input: &str) -> Result<Schema, Error> {
-        let mut parser = Parser::new(HashMap::new(), Vec::new(), Names::new(), true);
+    pub fn parse_str_with_quirks(input: &str, quirks: Quirks) -> Result<Schema, Error> {
+        let mut parser = Parser::new(HashMap::new(), Vec::new(), Names::new(), quirks);
         parser.parse_str(input)
     }
 
@@ -531,8 +532,9 @@ impl Schema {
     /// during parsing.
     ///
     /// If two of the input schemas have the same fullname, an Error will be returned.
+    #[inline]
     pub fn parse_list(input: impl IntoIterator<Item = impl AsRef<str>>) -> AvroResult<Vec<Schema>> {
-        Self::parse_list_internal(input, false)
+        Self::parse_list_with_quirks(input, Quirks::default())
     }
 
     /// Create an array of `Schema`'s from a list of named JSON Avro schemas (Record, Enum, and
@@ -544,15 +546,9 @@ impl Schema {
     /// If two of the input schemas have the same fullname, an Error will be returned.
     ///
     /// In `relaxed` mode the parser accepts some non-conforming behavior required for compatibility with some SDKs.
-    pub fn parse_list_relaxed(
+    pub fn parse_list_with_quirks(
         input: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> AvroResult<Vec<Schema>> {
-        Self::parse_list_internal(input, true)
-    }
-
-    fn parse_list_internal(
-        input: impl IntoIterator<Item = impl AsRef<str>>,
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<Vec<Schema>> {
         let input = input.into_iter();
         let input_len = input.size_hint().0;
@@ -585,7 +581,7 @@ impl Schema {
             input_schemas,
             input_order,
             HashMap::with_capacity(input_len),
-            relaxed,
+            quirks,
         );
         parser.parse_list()
     }
@@ -606,7 +602,7 @@ impl Schema {
         schema: &str,
         schemata: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> AvroResult<(Schema, Vec<Schema>)> {
-        Self::parse_str_with_list_internal(schema, schemata, false)
+        Self::parse_str_with_list_and_quirks(schema, schemata, Quirks::default())
     }
 
     /// Create a `Schema` from a string representing a JSON Avro schema,
@@ -623,17 +619,10 @@ impl Schema {
     /// # Arguments
     /// * `schema` - the JSON string of the schema to parse
     /// * `schemata` - a slice of additional schemas that is used to resolve cross-references
-    pub fn parse_str_with_list_relaxed(
+    pub fn parse_str_with_list_and_quirks(
         schema: &str,
         schemata: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> AvroResult<(Schema, Vec<Schema>)> {
-        Self::parse_str_with_list_internal(schema, schemata, true)
-    }
-
-    fn parse_str_with_list_internal(
-        schema: &str,
-        schemata: impl IntoIterator<Item = impl AsRef<str>>,
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<(Schema, Vec<Schema>)> {
         let schemata = schemata.into_iter();
         let schemata_len = schemata.size_hint().0;
@@ -665,7 +654,7 @@ impl Schema {
             input_schemas,
             input_order,
             HashMap::with_capacity(schemata_len),
-            relaxed,
+            quirks,
         );
         parser.parse_input_schemas()?;
 
@@ -695,13 +684,13 @@ impl Schema {
     pub(crate) fn parse_with_names(
         value: JsonValue,
         names: Names,
-        relaxed: bool,
+        quirks: Quirks,
     ) -> AvroResult<Schema> {
         let mut parser = Parser::new(
             HashMap::with_capacity(1),
             Vec::with_capacity(1),
             names,
-            relaxed,
+            quirks,
         );
         parser.parse(value, None)
     }
@@ -1421,8 +1410,8 @@ mod tests {
                             },
                         ])?))
                         .build(),
-                ])?
-                .build(),
+                ])
+                .build()?,
         );
 
         assert_eq!(schema_c, schema_c_expected);
@@ -2992,7 +2981,7 @@ mod tests {
 
     #[test]
     fn avro_rs_752_field_name_takes_precedence_over_alias_for_relaxed() -> TestResult {
-        let alias_after_name = Schema::parse_str_relaxed(
+        let alias_after_name = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -3001,8 +2990,9 @@ mod tests {
                 {"name": "y", "type": "long", "aliases": ["x"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
-        let alias_before_name = Schema::parse_str_relaxed(
+        let alias_before_name = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -3011,6 +3001,7 @@ mod tests {
                 {"name": "x", "type": "int"}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
 
         let Schema::Record(record) = &alias_after_name else {
@@ -3092,7 +3083,7 @@ mod tests {
 
     #[test]
     fn avro_rs_752_field_alias_shared_by_fields_relaxed() -> TestResult {
-        let schema = Schema::parse_str_relaxed(
+        let schema = Schema::parse_str_with_quirks(
             r#"{
             "type": "record",
             "name": "R",
@@ -3101,6 +3092,7 @@ mod tests {
                 {"name": "b", "type": "int", "aliases": ["z"]}
             ]
         }"#,
+            Quirks::new().allow_duplicate_aliases(),
         )?;
 
         let Schema::Record(record) = &schema else {
@@ -3132,8 +3124,8 @@ mod tests {
                         .schema(Schema::Int)
                         .aliases(vec!["old".to_string()])
                         .build(),
-                ])?
-                .build(),
+                ])
+                .build()?,
         );
 
         #[derive(Serialize)]

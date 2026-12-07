@@ -45,7 +45,6 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                                     });
                                 fields
                             })
-                            .expect("Duplicate field or alias names detected")
                             .name(
                                 ::apache_avro::schema::Name::new_with_enclosing_namespace(
                                         "Bar",
@@ -53,7 +52,8 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                                     )
                                     .expect("Unable to parse `Bar` as a Name"),
                             )
-                            .build(),
+                            .build()
+                            .expect("Duplicate field or alias names detected"),
                     ),
                 )
                 .expect("Duplicate names found");
