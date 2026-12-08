@@ -32,10 +32,10 @@ use crate::{
 };
 
 /// The JSON encoding.
-pub(crate) enum Json {}
+pub enum Json {}
 
 #[derive(Clone, Copy)]
-pub(crate) struct JsonBlock {
+pub struct JsonBlock {
     kind: BlockKind,
     first: bool,
 }
@@ -210,7 +210,7 @@ impl<W: Write> Write for CountingWriter<'_, W> {
 ///
 /// Named types use their full name, as Java's `JsonEncoder` does. Logical types use the name of
 /// the type they annotate.
-pub(crate) fn union_branch_name(branch: &Schema) -> &str {
+pub fn union_branch_name(branch: &Schema) -> &str {
     match branch {
         Schema::Null => "null",
         Schema::Boolean => "boolean",
@@ -250,7 +250,7 @@ pub(crate) fn union_branch_name(branch: &Schema) -> &str {
 }
 
 /// JSON has no representation for these values, Java's `JsonEncoder` writes them as strings.
-pub(crate) fn non_finite_name(value: f64) -> Option<&'static str> {
+pub fn non_finite_name(value: f64) -> Option<&'static str> {
     if value.is_nan() {
         Some("NaN")
     } else if value == f64::INFINITY {
@@ -264,7 +264,7 @@ pub(crate) fn non_finite_name(value: f64) -> Option<&'static str> {
 
 /// Maps every byte to the Unicode code point of the same value, the specification's JSON form of
 /// `bytes` and `fixed`.
-pub(crate) struct CodePoints<'b>(pub(crate) &'b [u8]);
+pub struct CodePoints<'b>(pub(crate) &'b [u8]);
 
 impl fmt::Display for CodePoints<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

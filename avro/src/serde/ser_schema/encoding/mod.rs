@@ -21,6 +21,7 @@
 //! value is written. Every method returns the number of bytes it wrote.
 
 mod binary;
+mod json;
 
 use std::io::Write;
 
@@ -28,6 +29,7 @@ use crate::{AvroResult, Schema};
 
 use crate::error::Details;
 pub use binary::Binary;
+pub use json::Json;
 
 #[derive(Clone, Copy)]
 pub enum BlockKind {

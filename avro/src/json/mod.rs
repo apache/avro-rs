@@ -49,20 +49,17 @@
 //!
 //! [Avro JSON encoding]: https://avro.apache.org/docs/++version++/specification/#json-encoding
 
-mod encoding;
-
 use std::{io::Write, marker::PhantomData};
 
 use serde::Serialize;
 
+use crate::serde::ser_schema::Json;
 use crate::{
     AvroResult, Schema,
     error::Details,
     serde::ser_schema::{Config, SchemaAwareSerializer},
     writer::datum::GenericDatumWriter,
 };
-
-pub(crate) use encoding::Json;
 
 /// Writes values in the Avro JSON encoding.
 ///

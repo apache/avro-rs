@@ -27,7 +27,7 @@ use std::{borrow::Borrow, collections::HashMap, io::Write, marker::PhantomData};
 
 use block::BlockSerializer;
 pub(crate) use encoding::write_raw;
-pub use encoding::{Binary, BlockKind, Encoding};
+pub use encoding::{Binary, BlockKind, Encoding, Json};
 use record::RecordSerializer;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value::Bool;
