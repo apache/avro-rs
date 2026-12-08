@@ -1112,12 +1112,11 @@ impl Value {
                 }
                 Value::Uuid(Uuid::from_slice(bytes).map_err(Details::ConvertSliceToUuid)?)
             }
-            (Value::String(ref string), UuidSchema::Fixed(_)) => {
-                let bytes = string.as_bytes();
-                if bytes.len() != 16 {
-                    return Err(Details::ConvertFixedToUuid(bytes.len()).into());
+            (Value::String(string), UuidSchema::Fixed(fixed)) => {
+                if fixed.size != 16 {
+                    return Err(Details::ConvertFixedToUuid(fixed.size).into());
                 }
-                Value::Uuid(Uuid::from_slice(bytes).map_err(Details::ConvertSliceToUuid)?)
+                return Value::String(string).resolve_fixed(16)?.resolve_uuid(inner);
             }
             (other, _) => return Err(Details::GetUuid(other).into()),
         };
@@ -4129,6 +4128,39 @@ mod tests {
             assert!(value.validate(&schema).is_err());
             assert!(value.resolve(&schema).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_771_resolve_uuid_fixed_from_string_uses_one_byte_for_latin1() -> TestResult {
+        let schema = Schema::Uuid(UuidSchema::Fixed(FixedSchema {
+            name: Name::try_from("Fixed_uuid")?,
+            aliases: None,
+            doc: None,
+            size: 16,
+            attributes: Default::default(),
+        }));
+
+        assert_eq!(
+            Value::String("\u{ff}".repeat(16)).resolve(&schema)?,
+            Value::Uuid(Uuid::max())
+        );
+        assert!(Value::String("\u{ff}".repeat(8)).resolve(&schema).is_err());
+        assert!(Value::String("👹👹👹👹".into()).resolve(&schema).is_err());
+
+        let schema_bad_size = Schema::Uuid(UuidSchema::Fixed(FixedSchema {
+            name: Name::try_from("Fixed_uuid_with_bad_size")?,
+            aliases: None,
+            doc: None,
+            size: 10,
+            attributes: Default::default(),
+        }));
+        assert!(
+            Value::String("x".repeat(16))
+                .resolve(&schema_bad_size)
+                .is_err()
+        );
+
         Ok(())
     }
 }
