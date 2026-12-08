@@ -58,6 +58,8 @@ pub struct Quirks {
 impl Quirks {
     /// Shorthand for [`Quirks::new().allow_duplicate_aliases()`](Self::allow_duplicate_aliases).
     pub const ALLOW_DUPLICATE_ALIASES: Quirks = Quirks::new().allow_duplicate_aliases();
+    /// Shorthand for [`Quirks::new().allow_duplicate_aliases()`](Self::allow_identical_named_types).
+    pub const ALLOW_IDENTICAL_NAMED_TYPES: Quirks = Quirks::new().allow_identical_named_types();
 
     /// Create a new object with no quirks set.
     pub const fn new() -> Self {
@@ -87,8 +89,36 @@ impl Quirks {
         }
     }
 
+    /// Allow named types to be defined multiple times if the definition is identical.
+    ///
+    /// They are checked for equality using the [default](super::schema_equality::set_schemata_equality_comparator) comparison.
+    /// When not overridden this ignores custom attributes and only looks at the PCF of the schemas.
+    pub const fn allow_identical_named_types(self) -> Self {
+        Self {
+            inner: self
+                .inner
+                .union(quirks::QuirksInner::IDENTICAL_REPEATED_NAMED_TYPE_DEFINITIONS),
+        }
+    }
+
+    /// Disallow named types to be defined multiple times if the definition is identical.
+    ///
+    /// This is the default.
+    pub const fn deny_identical_named_types(self) -> Self {
+        Self {
+            inner: self
+                .inner
+                .difference(quirks::QuirksInner::IDENTICAL_REPEATED_NAMED_TYPE_DEFINITIONS),
+        }
+    }
+
     pub(crate) const fn duplicate_aliases_are_allowed(self) -> bool {
         self.inner.contains(quirks::QuirksInner::DUPLICATE_ALIASES)
+    }
+
+    pub(crate) const fn identical_named_types_are_allowed(self) -> bool {
+        self.inner
+            .contains(quirks::QuirksInner::IDENTICAL_REPEATED_NAMED_TYPE_DEFINITIONS)
     }
 }
 
@@ -102,6 +132,7 @@ mod quirks {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct QuirksInner: u8 {
             const DUPLICATE_ALIASES = 0b00000001;
+            const IDENTICAL_REPEATED_NAMED_TYPE_DEFINITIONS = 0b00000010;
         }
     }
 }
