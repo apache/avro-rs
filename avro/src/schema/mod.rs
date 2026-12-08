@@ -2990,7 +2990,7 @@ mod tests {
                 {"name": "y", "type": "long", "aliases": ["x"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
         let alias_before_name = Schema::parse_str_with_quirks(
             r#"{
@@ -3001,7 +3001,7 @@ mod tests {
                 {"name": "x", "type": "int"}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
 
         let Schema::Record(record) = &alias_after_name else {
@@ -3092,7 +3092,7 @@ mod tests {
                 {"name": "b", "type": "int", "aliases": ["z"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
 
         let Schema::Record(record) = &schema else {

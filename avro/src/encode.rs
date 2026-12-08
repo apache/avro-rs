@@ -1018,7 +1018,7 @@ pub(crate) mod tests {
                 {"name": "b", "type": "int", "aliases": ["z"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
         let value = Value::Record(vec![
             ("a".to_string(), Value::Int(1)),
@@ -1050,7 +1050,7 @@ pub(crate) mod tests {
                 {"name": "y", "type": {"type": "fixed", "name": "F4", "size": 4}, "aliases": ["x"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
         let value = Value::Record(vec![
             ("x".to_string(), Value::Fixed(4, vec![1, 2, 3, 4])),
@@ -1074,7 +1074,7 @@ pub(crate) mod tests {
                 {"name": "y", "type": ["null", "string"], "aliases": ["x"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?;
         let value = Value::Record(vec![(
             "x".to_string(),

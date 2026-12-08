@@ -56,6 +56,9 @@ pub struct Quirks {
 }
 
 impl Quirks {
+    /// Shorthand for [`Quirks::new().allow_duplicate_aliases()`](Self::allow_duplicate_aliases).
+    pub const ALLOW_DUPLICATE_ALIASES: Quirks = Quirks::new().allow_duplicate_aliases();
+
     /// Create a new object with no quirks set.
     pub const fn new() -> Self {
         Self {
@@ -84,7 +87,7 @@ impl Quirks {
         }
     }
 
-    pub(crate) const fn duplicate_aliases_is_allowed(self) -> bool {
+    pub(crate) const fn duplicate_aliases_are_allowed(self) -> bool {
         self.inner.contains(quirks::QuirksInner::DUPLICATE_ALIASES)
     }
 }
@@ -473,9 +476,9 @@ mod tests {
         );
 
         let allow = Quirks::new().allow_duplicate_aliases();
-        assert!(allow.duplicate_aliases_is_allowed());
+        assert!(allow.duplicate_aliases_are_allowed());
         let deny = Quirks::new().deny_duplicate_aliases();
-        assert!(!deny.duplicate_aliases_is_allowed());
+        assert!(!deny.duplicate_aliases_are_allowed());
 
         Ok(())
     }

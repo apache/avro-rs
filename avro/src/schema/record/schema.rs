@@ -136,7 +136,7 @@ pub fn check_fields_and_calculate_lookup_table(
         }
     }
 
-    if quirks.duplicate_aliases_is_allowed() {
+    if quirks.duplicate_aliases_are_allowed() {
         for (position, field) in fields.iter_mut().enumerate() {
             field.aliases.retain(|alias| {
                 if let Some(duplicate) = lookup.insert(alias.clone(), position) {
@@ -370,7 +370,7 @@ mod tests {
 
         let record_schema = RecordSchema::builder()
             .name(Name::new("TestRecord")?)
-            .quirks(Quirks::new().allow_duplicate_aliases())
+            .quirks(Quirks::ALLOW_DUPLICATE_ALIASES)
             .fields(fields)
             .build()?;
 
@@ -414,7 +414,7 @@ mod tests {
                 {"name": "x", "type": "int", "aliases": ["old"]}
             ]
         }"#,
-            Quirks::new().allow_duplicate_aliases(),
+            Quirks::ALLOW_DUPLICATE_ALIASES,
         )?
         else {
             panic!("Expected a record schema!");
@@ -422,7 +422,7 @@ mod tests {
 
         let built = RecordSchema::builder()
             .name(parsed.name.clone())
-            .quirks(Quirks::new().allow_duplicate_aliases())
+            .quirks(Quirks::ALLOW_DUPLICATE_ALIASES)
             .fields(parsed.fields.clone())
             .build()?;
 
