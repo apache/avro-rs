@@ -292,6 +292,7 @@ pub(crate) fn encode_internal<W: Write, S: Borrow<Schema>>(
             if let Schema::Record(RecordSchema {
                 ref name,
                 fields: ref schema_fields,
+                lookup: ref schema_lookup,
                 ..
             }) = *schema
             {
@@ -303,12 +304,15 @@ pub(crate) fn encode_internal<W: Write, S: Borrow<Schema>>(
                 });
 
                 let mut written_bytes = 0;
-                for schema_field in schema_fields.iter() {
+                for (position, schema_field) in schema_fields.iter().enumerate() {
                     let name = &schema_field.name;
+                    // Only use an alias that the schema's lookup table maps to this field, as
+                    // `Value::validate` does
                     let value_opt = lookup.get(name).or_else(|| {
                         schema_field
                             .aliases
                             .iter()
+                            .filter(|alias| schema_lookup.get(*alias) == Some(&position))
                             .find_map(|alias| lookup.get(alias))
                     });
 
@@ -1002,6 +1006,87 @@ pub(crate) mod tests {
 
         let encoded = encode_to_vec(&value, &schema)?;
         assert_eq!(encoded, &[0x0, 0x0, 0x0, 0xA0, 0x99, 0x99, 0xB9, 0x3F]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_encode_record_with_field_alias_shared_by_fields() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "a", "type": "string", "aliases": ["z"]},
+                {"name": "b", "type": "int", "aliases": ["z"]}
+            ]
+        }"#,
+        )?;
+        let value = Value::Record(vec![
+            ("z".to_string(), Value::Int(1)),
+            ("b".to_string(), Value::Int(2)),
+        ]);
+
+        assert!(value.validate(&schema).is_err());
+        match encode_to_vec(&value, &schema).map_err(Error::into_details) {
+            Err(Details::NoEntryInLookupTable(name, _)) => assert_eq!(name, "a"),
+            other => {
+                return Err(
+                    format!("Expected Details::NoEntryInLookupTable, got {other:?}").into(),
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_validate_record_with_field_alias_equal_to_another_field_name() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "x", "type": {"type": "fixed", "name": "F2", "size": 2}},
+                {"name": "y", "type": {"type": "fixed", "name": "F4", "size": 4}, "aliases": ["x"]}
+            ]
+        }"#,
+        )?;
+        let value = Value::Record(vec![
+            ("x".to_string(), Value::Fixed(4, vec![1, 2, 3, 4])),
+            ("y".to_string(), Value::Fixed(4, vec![3, 4, 5, 6])),
+        ]);
+
+        assert!(value.validate(&schema).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_752_encode_record_with_field_alias_equal_to_another_field_name() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "R",
+            "fields": [
+                {"name": "x", "type": ["null", "string"]},
+                {"name": "y", "type": ["null", "string"], "aliases": ["x"]}
+            ]
+        }"#,
+        )?;
+        let value = Value::Record(vec![(
+            "x".to_string(),
+            Value::Union(1, Box::new(Value::String("s".to_string()))),
+        )]);
+
+        match encode_to_vec(&value, &schema).map_err(Error::into_details) {
+            Err(Details::NoEntryInLookupTable(name, _)) => assert_eq!(name, "y"),
+            other => {
+                return Err(
+                    format!("Expected Details::NoEntryInLookupTable, got {other:?}").into(),
+                );
+            }
+        }
 
         Ok(())
     }
