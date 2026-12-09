@@ -46,8 +46,8 @@ pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     /// The field that should be written now.
     field_position: usize,
     bytes_written: usize,
-    /// The union branch this record is written in, it is closed after the record.
-    branch: E::Branch,
+    /// The union variant this record is written in, it is closed after the record.
+    variant: E::Variant,
 }
 
 impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, W, S, E> {
@@ -56,7 +56,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
         record: &'s RecordSchema,
         config: Config<'s, S, E>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let bytes_written = bytes_written.unwrap_or(0) + E::start_record(writer)?;
         Ok(Self {
@@ -67,7 +67,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
             map_position: None,
             field_position: 0,
             bytes_written,
-            branch,
+            variant,
         })
     }
 
@@ -190,7 +190,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
             self.serialize_default(self.field_position)?;
         }
         self.bytes_written += E::end_record(self.writer)?;
-        self.bytes_written += E::end_union_branch(self.writer, self.branch)?;
+        self.bytes_written += E::end_union_variant(self.writer, self.variant)?;
 
         Ok(self.bytes_written)
     }

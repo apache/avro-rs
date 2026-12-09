@@ -46,7 +46,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
         config: Config<'s, S, E>,
         len: Option<usize>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let schema = if let Schema::Ref { name } = schema.items.as_ref() {
             config.get_schema(name)?
@@ -61,7 +61,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
             BlockKind::Array,
             len,
             bytes_written,
-            branch,
+            variant,
         )
     }
 
@@ -71,7 +71,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
         config: Config<'s, S, E>,
         len: Option<usize>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let schema = if let Schema::Ref { name } = schema.types.as_ref() {
             config.get_schema(name)?
@@ -86,7 +86,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
             BlockKind::Map,
             len,
             bytes_written,
-            branch,
+            variant,
         )
     }
 
@@ -97,7 +97,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
         kind: BlockKind,
         len: Option<usize>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let bytes_written = bytes_written.unwrap_or(0);
         if !E::ENCODING_USES_BLOCKS || (len.is_some() && config.target_block_size.is_none()) {
@@ -108,7 +108,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
                 kind,
                 len,
                 bytes_written,
-                branch,
+                variant,
             )?))
         } else {
             let target_block_size = config.target_block_size.unwrap_or(1024);
@@ -118,7 +118,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
                 config,
                 target_block_size,
                 bytes_written,
-                branch,
+                variant,
             )))
         }
     }
@@ -188,7 +188,7 @@ struct DirectBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     config: Config<'s, S, E>,
     block: E::Block,
     bytes_written: usize,
-    branch: E::Branch,
+    variant: E::Variant,
 }
 
 impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> DirectBlockSerializer<'s, 'w, W, S, E> {
@@ -199,7 +199,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> DirectBlockSerializer<'s,
         kind: BlockKind,
         len: Option<usize>,
         mut bytes_written: usize,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let (written, block) = E::start_block(writer, kind, len)?;
         bytes_written += written;
@@ -209,13 +209,13 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> DirectBlockSerializer<'s,
             config,
             block,
             bytes_written,
-            branch,
+            variant,
         })
     }
 
     fn end(self) -> Result<usize, Error> {
         let mut bytes_written = self.bytes_written + E::end_block(self.writer, self.block)?;
-        bytes_written += E::end_union_branch(self.writer, self.branch)?;
+        bytes_written += E::end_union_variant(self.writer, self.variant)?;
         Ok(bytes_written)
     }
 }
@@ -290,7 +290,7 @@ struct BufferedBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding>
     bytes_written: usize,
     items_in_buffer: i64,
     target_block_size: usize,
-    branch: E::Branch,
+    variant: E::Variant,
 }
 
 impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'s, 'w, W, S, E> {
@@ -300,7 +300,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'
         config: Config<'s, S, E>,
         target_block_size: usize,
         bytes_written: usize,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Self {
         debug_assert!(
             E::ENCODING_USES_BLOCKS,
@@ -314,7 +314,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'
             bytes_written,
             items_in_buffer: 0,
             target_block_size,
-            branch,
+            variant,
         }
     }
 
@@ -348,7 +348,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'
         // Write the zero directly instead of through zig_i64 which does a lot of extra work
         self.writer.write_all(&[0]).map_err(Details::WriteBytes)?;
         let mut bytes_written = self.bytes_written + 1;
-        bytes_written += E::end_union_branch(self.writer, self.branch)?;
+        bytes_written += E::end_union_variant(self.writer, self.variant)?;
         Ok(bytes_written)
     }
 }

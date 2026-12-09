@@ -38,13 +38,13 @@ pub enum BlockKind {
 }
 
 pub trait Encoding {
-    /// What a serializer keeps of an open union branch to close it after the value.
-    type Branch: Copy;
+    /// What a serializer keeps of an open union variant to close it after the value.
+    type Variant: Copy;
     /// What a serializer keeps of an open array or map to write between and after its items.
     type Block: Copy;
 
-    /// The [`Branch`](Self::Branch) of a value that is not part of a union.
-    const NO_BRANCH: Self::Branch;
+    /// The [`Variant`](Self::Variant) of a value that is not part of a union.
+    const NO_VARIANT: Self::Variant;
     /// Arrays and maps are written in blocks that start with their number of items.
     const ENCODING_USES_BLOCKS: bool;
 
@@ -59,13 +59,13 @@ pub trait Encoding {
     fn write_fixed<W: Write>(writer: &mut W, value: &[u8]) -> AvroResult<usize>;
     fn write_enum<W: Write>(writer: &mut W, index: usize, symbol: &str) -> AvroResult<usize>;
 
-    /// `branch` must be the variant as written in the union, so a reference keeps its name.
-    fn start_union_branch<W: Write>(
+    /// `variant` must be the schema as written in the union, so a reference keeps its name.
+    fn start_union_variant<W: Write>(
         writer: &mut W,
         index: usize,
-        branch: &Schema,
-    ) -> AvroResult<(usize, Self::Branch)>;
-    fn end_union_branch<W: Write>(writer: &mut W, branch: Self::Branch) -> AvroResult<usize>;
+        variant: &Schema,
+    ) -> AvroResult<(usize, Self::Variant)>;
+    fn end_union_variant<W: Write>(writer: &mut W, variant: Self::Variant) -> AvroResult<usize>;
 
     fn start_record<W: Write>(writer: &mut W) -> AvroResult<usize>;
     /// Fields are written in schema order, `position` is the index of the field in the record.

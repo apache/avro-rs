@@ -165,22 +165,22 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SchemaAwareSerializer<'s,
         }
     }
 
-    /// Write `value` as the branch `index` of `union`.
-    fn write_union_branch<T: ?Sized + Serialize>(
+    /// Write `value` as the variant `index` of `union`.
+    fn write_union_variant<T: ?Sized + Serialize>(
         self,
         union: &'s UnionSchema,
         index: usize,
         schema: &'s Schema,
         value: &T,
     ) -> Result<usize, Error> {
-        let (mut bytes_written, branch) =
-            E::start_union_branch(self.writer, index, &union.variants()[index])?;
+        let (mut bytes_written, variant) =
+            E::start_union_variant(self.writer, index, &union.variants()[index])?;
         bytes_written += value.serialize(SchemaAwareSerializer::new(
             &mut *self.writer,
             schema,
             self.config,
         )?)?;
-        bytes_written += E::end_union_branch(self.writer, branch)?;
+        bytes_written += E::end_union_variant(self.writer, variant)?;
         Ok(bytes_written)
     }
 
@@ -385,8 +385,8 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             && let Some(null_index) = union.index_of_schema_kind(SchemaKind::Null)
         {
             let null = &union.variants()[null_index];
-            let (written, branch) = E::start_union_branch(self.writer, null_index, null)?;
-            Ok(written + E::end_union_branch(self.writer, branch)?)
+            let (written, variant) = E::start_union_variant(self.writer, null_index, null)?;
+            Ok(written + E::end_union_variant(self.writer, variant)?)
         } else {
             Err(self.error("none", "Expected Schema::Union([Schema::Null, _])"))
         }
@@ -401,7 +401,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             && let Some(null_index) = union.index_of_schema_kind(SchemaKind::Null)
         {
             let some_index = (null_index + 1) & 1;
-            self.write_union_branch(union, some_index, &union.variants()[some_index], value)
+            self.write_union_variant(union, some_index, &union.variants()[some_index], value)
         } else {
             Err(self.error("some", "Expected Schema::Union([Schema::Null, _])"))
         }
@@ -454,20 +454,20 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             }
             Schema::Union(union) if (variant_index as usize) < union.variants().len() => {
                 let index = variant_index as usize;
-                let branch = &union.variants()[index];
+                let union_variant = &union.variants()[index];
                 match self.get_resolved_union_variant(union, variant_index)? {
                     // Bare union
                     Schema::Null => {
-                        let (written, branch) = E::start_union_branch(self.writer, index, branch)?;
-                        Ok(written + E::end_union_branch(self.writer, branch)?)
+                        let (written, open) = E::start_union_variant(self.writer, index, union_variant)?;
+                        Ok(written + E::end_union_variant(self.writer, open)?)
                     }
                     Schema::Record(record) if record.fields.is_empty() && record.name.name() == variant => {
                         // Union of records
-                        let (written, branch) = E::start_union_branch(self.writer, index, branch)?;
+                        let (written, open) = E::start_union_variant(self.writer, index, union_variant)?;
                         Ok(written
                             + E::start_record(self.writer)?
                             + E::end_record(self.writer)?
-                            + E::end_union_branch(self.writer, branch)?)
+                            + E::end_union_variant(self.writer, open)?)
                     }
                     _ => UnionSerializer::new(self.writer, union, self.config).serialize_unit_variant(name, variant_index, variant)
                 }
@@ -521,19 +521,19 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
                 {
                     // Union of records
                     let index = variant_index as usize;
-                    let branch = &union.variants()[index];
-                    let (mut bytes_written, branch) =
-                        E::start_union_branch(self.writer, index, branch)?;
+                    let union_variant = &union.variants()[index];
+                    let (mut bytes_written, open) =
+                        E::start_union_variant(self.writer, index, union_variant)?;
                     bytes_written += Self::write_single_field_record(
                         &mut *self.writer,
                         self.config,
                         record,
                         value,
                     )?;
-                    bytes_written += E::end_union_branch(self.writer, branch)?;
+                    bytes_written += E::end_union_variant(self.writer, open)?;
                     Ok(bytes_written)
                 }
-                schema => self.write_union_branch(union, variant_index as usize, schema, value),
+                schema => self.write_union_variant(union, variant_index as usize, schema, value),
             },
             _ => Err(self.error("newtype variant", "Expected Schema::Union")),
         }
@@ -542,7 +542,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
         match self.schema {
             Schema::Array(array) => {
-                BlockSerializer::array(self.writer, array, self.config, len, None, E::NO_BRANCH)
+                BlockSerializer::array(self.writer, array, self.config, len, None, E::NO_VARIANT)
             }
             Schema::Union(union) => {
                 UnionSerializer::new(self.writer, union, self.config).serialize_seq(len)
@@ -565,7 +565,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             }
             schema if len == 1 => Ok(TupleSerializer::one(self.writer, schema, self.config, None)),
             Schema::Record(record) if record.fields.len() == len => {
-                TupleSerializer::many(self.writer, record, self.config, None, E::NO_BRANCH)
+                TupleSerializer::many(self.writer, record, self.config, None, E::NO_VARIANT)
             }
             // This error case can only happen for len > 1
             _ => Err(self.error(
@@ -582,7 +582,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
         match self.schema {
             Schema::Record(record) if record.fields.len() == len && record.name.name() == name => {
-                ManyTupleSerializer::new(self.writer, record, self.config, None, E::NO_BRANCH)
+                ManyTupleSerializer::new(self.writer, record, self.config, None, E::NO_VARIANT)
             }
             Schema::Union(union) => UnionSerializer::new(self.writer, union, self.config)
                 .serialize_tuple_struct(name, len),
@@ -606,15 +606,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             && record.name.name() == variant
         {
             let index = variant_index as usize;
-            let branch = &union.variants()[index];
-            let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
-            ManyTupleSerializer::new(
-                self.writer,
-                record,
-                self.config,
-                Some(bytes_written),
-                branch,
-            )
+            let union_variant = &union.variants()[index];
+            let (bytes_written, open) = E::start_union_variant(self.writer, index, union_variant)?;
+            ManyTupleSerializer::new(self.writer, record, self.config, Some(bytes_written), open)
         } else {
             Err(self.error("tuple variant", format!("Expected Schema::Union(variants[{variant_index}] == Schema::Record(name: {variant}, fields.len() == {len}))")))
         }
@@ -623,11 +617,11 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         match self.schema {
             Schema::Map(map) => {
-                MapOrRecordSerializer::map(self.writer, map, self.config, len, None, E::NO_BRANCH)
+                MapOrRecordSerializer::map(self.writer, map, self.config, len, None, E::NO_VARIANT)
             }
             Schema::Record(record) => {
                 // Structs with flattened fields are serialized as a map
-                MapOrRecordSerializer::record(self.writer, record, self.config, None, E::NO_BRANCH)
+                MapOrRecordSerializer::record(self.writer, record, self.config, None, E::NO_VARIANT)
             }
             Schema::Union(union) => {
                 UnionSerializer::new(self.writer, union, self.config).serialize_map(len)
@@ -649,7 +643,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             // enums the name can be the name of the inner type of a newtype variant. The length can
             // also change based on `serialize_if`.
             Schema::Record(record) => {
-                RecordSerializer::new(self.writer, record, self.config, None, E::NO_BRANCH)
+                RecordSerializer::new(self.writer, record, self.config, None, E::NO_VARIANT)
             }
             Schema::Union(union) => {
                 UnionSerializer::new(self.writer, union, self.config).serialize_struct(name, len)
@@ -671,15 +665,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             && record.name.name() == variant
         {
             let index = variant_index as usize;
-            let branch = &union.variants()[index];
-            let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
-            RecordSerializer::new(
-                self.writer,
-                record,
-                self.config,
-                Some(bytes_written),
-                branch,
-            )
+            let union_variant = &union.variants()[index];
+            let (bytes_written, open) = E::start_union_variant(self.writer, index, union_variant)?;
+            RecordSerializer::new(self.writer, record, self.config, Some(bytes_written), open)
         } else {
             Err(self.error("struct variant", format!("Expected Schema::Union(variants[{variant_index}] == Schema::Record(name: {variant}, fields.len() == {len}))")))
         }
@@ -701,14 +689,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> MapOrRecordSerializer<'s,
         schema: &'s RecordSchema,
         config: Config<'s, S, E>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         Ok(Self::Record(RecordSerializer::new(
             writer,
             schema,
             config,
             bytes_written,
-            branch,
+            variant,
         )?))
     }
 
@@ -718,7 +706,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> MapOrRecordSerializer<'s,
         config: Config<'s, S, E>,
         len: Option<usize>,
         bytes_written: Option<usize>,
-        branch: E::Branch,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         Ok(Self::Map(BlockSerializer::map(
             writer,
@@ -726,7 +714,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> MapOrRecordSerializer<'s,
             config,
             len,
             bytes_written,
-            branch,
+            variant,
         )?))
     }
 }
@@ -2243,7 +2231,7 @@ mod tests {
 
         let mut buffer = Vec::new();
         let mut serializer =
-            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_VARIANT)?;
         serializer.serialize_key("c")?;
         serializer.serialize_value(&2)?;
         serializer.serialize_key("a")?;
@@ -2253,7 +2241,7 @@ mod tests {
 
         let mut buffer = Vec::new();
         let mut serializer =
-            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_VARIANT)?;
         serializer.serialize_entry("c", &2)?;
         serializer.serialize_entry("a", &1)?;
         assert_eq!(SerializeMap::end(serializer)?, 2);
@@ -2261,7 +2249,7 @@ mod tests {
 
         let mut buffer = Vec::new();
         let mut serializer =
-            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_VARIANT)?;
         assert_eq!(
             serializer
                 .serialize_key("d")

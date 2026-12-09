@@ -62,20 +62,20 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> UnionSerializer<'s, 'w, W
     }
 
     /// The variant at `index` as written in the union, so a reference keeps its name.
-    fn branch(&self, index: usize) -> &'s Schema {
+    fn variant(&self, index: usize) -> &'s Schema {
         &self.union.variants()[index]
     }
 
-    /// Write the branch `index` of the union, with its value written by `write_value`.
-    fn write_branch(
+    /// Write the variant `index` of the union, with its value written by `write_value`.
+    fn write_variant(
         &mut self,
         index: usize,
         write_value: impl FnOnce(&mut W) -> Result<usize, Error>,
     ) -> Result<usize, Error> {
-        let (mut bytes_written, branch) =
-            E::start_union_branch(self.writer, index, self.branch(index))?;
+        let (mut bytes_written, variant) =
+            E::start_union_variant(self.writer, index, self.variant(index))?;
         bytes_written += write_value(self.writer)?;
-        bytes_written += E::end_union_branch(self.writer, branch)?;
+        bytes_written += E::end_union_variant(self.writer, variant)?;
         Ok(bytes_written)
     }
 
@@ -89,7 +89,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> UnionSerializer<'s, 'w, W
         v: i32,
     ) -> Result<usize, Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Int) {
-            self.write_branch(index, |writer| E::write_int(writer, v))
+            self.write_variant(index, |writer| E::write_int(writer, v))
         } else {
             Err(self.error(
                 original_ty,
@@ -108,7 +108,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> UnionSerializer<'s, 'w, W
         v: i64,
     ) -> Result<usize, Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Long) {
-            self.write_branch(index, |writer| E::write_long(writer, v))
+            self.write_variant(index, |writer| E::write_long(writer, v))
         } else {
             Err(self.error(original_ty, "Expected Schema::Long | Schema::TimeMicros | Schema::{,Local}Timestamp{Millis,Micros,Nanos} in variants"))
         }
@@ -130,7 +130,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_bool(mut self, v: bool) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Boolean) {
-            self.write_branch(index, |writer| E::write_boolean(writer, v))
+            self.write_variant(index, |writer| E::write_boolean(writer, v))
         } else {
             Err(self.error("bool", "Expected Schema::Boolean in variants"))
         }
@@ -158,7 +158,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             .find_fully_qualified_named_schema("org.apache.avro.rust.i128", self.config.names)?
         {
             Some((index, Schema::Fixed(FixedSchema { size: 16, .. }))) => {
-                self.write_branch(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
+                self.write_variant(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
             }
             _ => Err(self.error(
                 "i128",
@@ -185,7 +185,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             .find_fully_qualified_named_schema("org.apache.avro.rust.u64", self.config.names)?
         {
             Some((index, Schema::Fixed(FixedSchema { size: 8, .. }))) => {
-                self.write_branch(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
+                self.write_variant(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
             }
             _ => Err(self.error(
                 "u64",
@@ -200,7 +200,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             .find_fully_qualified_named_schema("org.apache.avro.rust.u128", self.config.names)?
         {
             Some((index, Schema::Fixed(FixedSchema { size: 16, .. }))) => {
-                self.write_branch(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
+                self.write_variant(index, |writer| E::write_fixed(writer, &v.to_le_bytes()))
             }
             _ => Err(self.error(
                 "u128",
@@ -211,7 +211,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_f32(mut self, v: f32) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Float) {
-            self.write_branch(index, |writer| E::write_float(writer, v))
+            self.write_variant(index, |writer| E::write_float(writer, v))
         } else {
             Err(self.error("f32", "Expected Schema::Float in variants"))
         }
@@ -219,7 +219,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_f64(mut self, v: f64) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Double) {
-            self.write_branch(index, |writer| E::write_double(writer, v))
+            self.write_variant(index, |writer| E::write_double(writer, v))
         } else {
             Err(self.error("f64", "Expected Schema::Double in variants"))
         }
@@ -227,7 +227,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_char(mut self, v: char) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::String) {
-            self.write_branch(index, |writer| {
+            self.write_variant(index, |writer| {
                 E::write_string(writer, v.encode_utf8(&mut [0; 4]))
             })
         } else {
@@ -237,7 +237,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_str(mut self, v: &str) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::String) {
-            self.write_branch(index, |writer| E::write_string(writer, v))
+            self.write_variant(index, |writer| E::write_string(writer, v))
         } else {
             Err(self.error("str", "Expected Schema::String in variants"))
         }
@@ -301,7 +301,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
         {
             return Err(self.error("bytes", "Bytes cannot be empty for a Schema::Decimal"));
         }
-        self.write_branch(index, |writer| {
+        self.write_variant(index, |writer| {
             if with_len {
                 E::write_bytes(writer, v)
             } else {
@@ -323,7 +323,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
 
     fn serialize_unit(mut self) -> Result<Self::Ok, Self::Error> {
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Null) {
-            self.write_branch(index, |_| Ok(0))
+            self.write_variant(index, |_| Ok(0))
         } else {
             Err(self.error("unit", "Expected Schema::Null in variants"))
         }
@@ -332,7 +332,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
     fn serialize_unit_struct(mut self, name: &'static str) -> Result<Self::Ok, Self::Error> {
         match self.union.find_named_schema(name, self.config.names)? {
             Some((index, Schema::Record(record))) if record.fields.is_empty() => self
-                .write_branch(index, |writer| {
+                .write_variant(index, |writer| {
                     Ok(E::start_record(writer)? + E::end_record(writer)?)
                 }),
             _ => Err(self.error(
@@ -366,7 +366,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
                     format!(r#"No variant named "{variant}" in enum schema"#),
                 ));
             };
-            self.write_branch(index, |writer| E::write_enum(writer, symbol_index, variant))
+            self.write_variant(index, |writer| E::write_enum(writer, symbol_index, variant))
         } else {
             Err(self.error(
                 "unit variant",
@@ -388,7 +388,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
         match self.union.find_named_schema(name, self.config.names)? {
             Some((index, Schema::Record(record))) if record.fields.len() == 1 => {
                 let config = self.config;
-                self.write_branch(index, |writer| {
+                self.write_variant(index, |writer| {
                     SchemaAwareSerializer::write_single_field_record(writer, config, record, value)
                 })
             }
@@ -416,15 +416,15 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
         if let Some(index) = self.union.index_of_schema_kind(SchemaKind::Array)
             && let Schema::Array(array) = &self.union.variants()[index]
         {
-            let branch = self.branch(index);
-            let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
+            let variant = self.variant(index);
+            let (bytes_written, variant) = E::start_union_variant(self.writer, index, variant)?;
             BlockSerializer::array(
                 self.writer,
                 array,
                 self.config,
                 len,
                 Some(bytes_written),
-                branch,
+                variant,
             )
         } else {
             Err(self.error("array", "Expected Schema::Array in variants"))
@@ -436,9 +436,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
         if len == 0
             && let Some(index) = self.union.index_of_schema_kind(SchemaKind::Null)
         {
-            let branch = self.branch(index);
-            let (written, branch) = E::start_union_branch(self.writer, index, branch)?;
-            let bytes_written = written + E::end_union_branch(self.writer, branch)?;
+            let variant = self.variant(index);
+            let (written, variant) = E::start_union_variant(self.writer, index, variant)?;
+            let bytes_written = written + E::end_union_variant(self.writer, variant)?;
             Ok(TupleSerializer::unit(Some(bytes_written)))
         } else if len == 1 {
             Ok(TupleSerializer::one_union(
@@ -450,14 +450,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             .union
             .find_record_with_n_fields(len, self.config.names)?
         {
-            let branch = self.branch(index);
-            let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
+            let variant = self.variant(index);
+            let (bytes_written, variant) = E::start_union_variant(self.writer, index, variant)?;
             TupleSerializer::many(
                 self.writer,
                 record,
                 self.config,
                 Some(bytes_written),
-                branch,
+                variant,
             )
         } else {
             Err(self.error(
@@ -476,14 +476,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
         match self.union.find_named_schema(name, self.config.names)? {
             Some((index, Schema::Record(record))) if record.fields.len() == len => {
-                let branch = self.branch(index);
-                let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
+                let variant = self.variant(index);
+                let (bytes_written, variant) = E::start_union_variant(self.writer, index, variant)?;
                 ManyTupleSerializer::new(
                     self.writer,
                     record,
                     self.config,
                     Some(bytes_written),
-                    branch,
+                    variant,
                 )
             }
             _ => Err(self.error(
@@ -535,8 +535,8 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
             }
         };
         let (index, schema) = map_or_record;
-        let branch = self.branch(index);
-        let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
+        let variant = self.variant(index);
+        let (bytes_written, variant) = E::start_union_variant(self.writer, index, variant)?;
         match schema {
             Ok(map) => MapOrRecordSerializer::map(
                 self.writer,
@@ -544,14 +544,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
                 self.config,
                 len,
                 Some(bytes_written),
-                branch,
+                variant,
             ),
             Err(record) => MapOrRecordSerializer::record(
                 self.writer,
                 record,
                 self.config,
                 Some(bytes_written),
-                branch,
+                variant,
             ),
         }
     }
@@ -564,14 +564,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> Serializer
         if let Some((index, Schema::Record(record))) =
             self.union.find_named_schema(name, self.config.names)?
         {
-            let branch = self.branch(index);
-            let (bytes_written, branch) = E::start_union_branch(self.writer, index, branch)?;
+            let variant = self.variant(index);
+            let (bytes_written, variant) = E::start_union_variant(self.writer, index, variant)?;
             RecordSerializer::new(
                 self.writer,
                 record,
                 self.config,
                 Some(bytes_written),
-                branch,
+                variant,
             )
         } else {
             Err(self.error(

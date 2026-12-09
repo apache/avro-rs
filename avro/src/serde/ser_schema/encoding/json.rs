@@ -41,11 +41,11 @@ pub struct JsonBlock {
 }
 
 impl Encoding for Json {
-    /// Whether the branch value is wrapped in an object that has to be closed.
-    type Branch = bool;
+    /// Whether the variant value is wrapped in an object that has to be closed.
+    type Variant = bool;
     type Block = JsonBlock;
 
-    const NO_BRANCH: Self::Branch = false;
+    const NO_VARIANT: Self::Variant = false;
     const ENCODING_USES_BLOCKS: bool = false;
 
     fn write_null<W: Write>(writer: &mut W) -> AvroResult<usize> {
@@ -94,22 +94,22 @@ impl Encoding for Json {
         write_json(writer, symbol)
     }
 
-    fn start_union_branch<W: Write>(
+    fn start_union_variant<W: Write>(
         writer: &mut W,
         _: usize,
-        branch: &Schema,
-    ) -> AvroResult<(usize, Self::Branch)> {
-        // The null branch is a bare `null`, the serializer writes no value after it
-        if let Schema::Null = branch {
+        variant: &Schema,
+    ) -> AvroResult<(usize, Self::Variant)> {
+        // The null variant is a bare `null`, the serializer writes no value after it
+        if let Schema::Null = variant {
             return Ok((write_raw(writer, b"null")?, false));
         }
         let written = write_raw(writer, b"{")?
-            + write_json(writer, union_branch_name(branch))?
+            + write_json(writer, union_variant_name(variant))?
             + write_raw(writer, b":")?;
         Ok((written, true))
     }
 
-    fn end_union_branch<W: Write>(writer: &mut W, wrapped: Self::Branch) -> AvroResult<usize> {
+    fn end_union_variant<W: Write>(writer: &mut W, wrapped: Self::Variant) -> AvroResult<usize> {
         if wrapped {
             write_raw(writer, b"}")
         } else {
@@ -206,12 +206,12 @@ impl<W: Write> Write for CountingWriter<'_, W> {
     }
 }
 
-/// The key of a non-null union branch.
+/// The key of a non-null union variant.
 ///
 /// Named types use their full name, as Java's `JsonEncoder` does. Logical types use the name of
 /// the type they annotate.
-pub fn union_branch_name(branch: &Schema) -> &str {
-    match branch {
+pub fn union_variant_name(variant: &Schema) -> &str {
+    match variant {
         Schema::Null => "null",
         Schema::Boolean => "boolean",
         Schema::Int | Schema::Date | Schema::TimeMillis => "int",

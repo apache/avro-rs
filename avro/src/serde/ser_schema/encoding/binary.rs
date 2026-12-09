@@ -24,10 +24,10 @@ use std::io::Write;
 pub enum Binary {}
 
 impl Encoding for Binary {
-    type Branch = ();
+    type Variant = ();
     type Block = ();
 
-    const NO_BRANCH: Self::Branch = ();
+    const NO_VARIANT: Self::Variant = ();
     const ENCODING_USES_BLOCKS: bool = true;
 
     #[inline]
@@ -81,16 +81,16 @@ impl Encoding for Binary {
     }
 
     #[inline]
-    fn start_union_branch<W: Write>(
+    fn start_union_variant<W: Write>(
         writer: &mut W,
         index: usize,
         _: &Schema,
-    ) -> AvroResult<(usize, Self::Branch)> {
+    ) -> AvroResult<(usize, Self::Variant)> {
         Ok((zig_i32(index as i32, writer)?, ()))
     }
 
     #[inline]
-    fn end_union_branch<W: Write>(_: &mut W, (): Self::Branch) -> AvroResult<usize> {
+    fn end_union_variant<W: Write>(_: &mut W, (): Self::Variant) -> AvroResult<usize> {
         Ok(0)
     }
 
