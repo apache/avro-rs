@@ -17,8 +17,9 @@
 
 mod field_default;
 
-use std::{borrow::Borrow, cmp::Ordering, collections::HashMap, io::Write};
+use std::{borrow::Borrow, cmp::Ordering, io::Write};
 
+use rustc_hash::FxHashMap;
 use serde::{
     Serialize,
     ser::{SerializeMap, SerializeStruct, SerializeStructVariant},
@@ -39,7 +40,7 @@ pub struct RecordSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     record: &'s RecordSchema,
     config: Config<'s, S, E>,
     /// Cache fields received out-of-order
-    cache: HashMap<usize, Vec<u8>>,
+    cache: FxHashMap<usize, Vec<u8>>,
     /// The position of the current map entry being written
     map_position: Option<usize>,
     /// The field that should be written now.
@@ -62,7 +63,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
             writer,
             record,
             config,
-            cache: HashMap::new(),
+            cache: FxHashMap::default(),
             map_position: None,
             field_position: 0,
             bytes_written,
@@ -101,6 +102,14 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
         })
     }
 
+    fn position_of(&self, name: &str) -> Option<usize> {
+        // Fields usually arrive in schema order, so check the next field before the lookup table
+        match self.record.fields.get(self.field_position) {
+            Some(field) if field.name == name => Some(self.field_position),
+            _ => self.record.lookup.get(name).copied(),
+        }
+    }
+
     fn serialize_next_field<T: ?Sized + Serialize>(
         &mut self,
         position: usize,
@@ -120,8 +129,11 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> RecordSerializer<'s, 'w, 
                     .map_err(|e| self.field_error(self.field_position, e))?;
                 self.field_position += 1;
 
-                // Write any fields that were already received and can now be written
-                while let Some(bytes) = self.cache.remove(&self.field_position) {
+                // Write any fields that were already received and can now be written.
+                // `remove` hashes the key even when the cache is empty, so check that first.
+                while !self.cache.is_empty()
+                    && let Some(bytes) = self.cache.remove(&self.field_position)
+                {
                     let name = &self.record.fields[self.field_position].name;
                     self.bytes_written +=
                         E::start_record_field(self.writer, self.field_position, name)?;
@@ -194,7 +206,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeStruct
     where
         T: ?Sized + Serialize,
     {
-        if let Some(position) = self.record.lookup.get(key).copied() {
+        if let Some(position) = self.position_of(key) {
             self.serialize_next_field(position, value)
         } else {
             Err(Details::GetField(key.to_string()).into())
@@ -202,7 +214,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeStruct
     }
 
     fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
-        if let Some(position) = self.record.lookup.get(key).copied() {
+        if let Some(position) = self.position_of(key) {
             self.serialize_default(position)
         } else {
             Err(Details::GetField(key.to_string()).into())
@@ -225,7 +237,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
         T: ?Sized + Serialize,
     {
         let name = key.serialize(StringSerializer)?;
-        if let Some(position) = self.record.lookup.get(&name).copied() {
+        if let Some(position) = self.position_of(&name) {
             self.map_position = Some(position);
             Ok(())
         } else {
@@ -254,7 +266,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
         V: ?Sized + Serialize,
     {
         let name = key.serialize(StringSerializer)?;
-        if let Some(position) = self.record.lookup.get(&name).copied() {
+        if let Some(position) = self.position_of(&name) {
             self.serialize_next_field(position, value)
         } else {
             Err(Details::FieldName(name.to_string()).into())

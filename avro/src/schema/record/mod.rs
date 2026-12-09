@@ -19,4 +19,5 @@ mod field;
 pub use field::{RecordField, RecordFieldBuilder};
 
 mod schema;
+pub(crate) use schema::calculate_lookup_table;
 pub use schema::{RecordSchema, RecordSchemaBuilder};

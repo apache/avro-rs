@@ -17,7 +17,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Mutex,
     time::Duration,
 };
@@ -2598,4 +2598,26 @@ fn avro_rs_569_tuple_struct() {
     );
 
     serde_assert(T(42, "42".into()));
+}
+
+#[test]
+fn avro_rs_752_derived_record_maps_field_aliases() {
+    #[derive(Debug, Serialize, Deserialize, AvroSchema, Clone, PartialEq)]
+    struct Foo {
+        #[serde(alias = "old")]
+        new: i32,
+        a: i32,
+    }
+
+    let Schema::Record(RecordSchema { lookup, .. }) = Foo::get_schema() else {
+        panic!("Expected a record schema!");
+    };
+    assert_eq!(
+        lookup,
+        BTreeMap::from([
+            ("a".to_string(), 1),
+            ("new".to_string(), 0),
+            ("old".to_string(), 0)
+        ])
+    );
 }

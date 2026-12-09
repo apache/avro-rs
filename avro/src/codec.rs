@@ -198,13 +198,10 @@ impl Codec {
             }
             #[cfg(feature = "zstandard")]
             Codec::Zstandard(_settings) => {
-                use std::io::{BufReader, Read};
-                use zstd::zstd_safe;
+                use std::io::Read;
 
                 let mut decoded = Vec::new();
-                let buffer_size = zstd_safe::DCtx::in_size();
-                let buffer = BufReader::with_capacity(buffer_size, &stream[..]);
-                let decoder = zstd::Decoder::new(buffer).map_err(Details::ZstdDecompress)?;
+                let decoder = zstd::Decoder::with_buffer(&stream[..]).map_err(Details::ZstdDecompress)?;
                 // Read one byte past the budget so an output that exactly fills
                 // it is allowed, while a larger (bomb) output is detected.
                 decoder

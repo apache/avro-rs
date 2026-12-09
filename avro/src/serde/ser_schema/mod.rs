@@ -2092,6 +2092,195 @@ mod tests {
     }
 
     #[test]
+    fn avro_rs_753_serialize_record_field_by_alias() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Foo",
+            "fields": [
+                {"name": "a", "type": "int"},
+                {"name": "b", "type": "int", "aliases": ["c"]}
+            ]
+        }"#,
+        )?;
+
+        #[derive(Serialize)]
+        struct InOrder {
+            a: i32,
+            c: i32,
+        }
+
+        #[derive(Serialize)]
+        struct OutOfOrder {
+            c: i32,
+            a: i32,
+        }
+
+        let names = HashMap::new();
+        assert_serialize(InOrder { a: 1, c: 2 }, &schema, &names, &[2, 4]);
+        assert_serialize(OutOfOrder { c: 2, a: 1 }, &schema, &names, &[2, 4]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_753_serialize_record_duplicate_field() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Foo",
+            "fields": [
+                {"name": "a", "type": "int"},
+                {"name": "b", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        #[derive(Serialize)]
+        struct AfterWritten {
+            a: i32,
+            #[serde(rename = "a")]
+            again: i32,
+        }
+
+        #[derive(Serialize)]
+        struct WhileBuffered {
+            b: i32,
+            #[serde(rename = "b")]
+            again: i32,
+        }
+
+        #[derive(Serialize)]
+        struct AfterLastField {
+            a: i32,
+            b: i32,
+            #[serde(rename = "b")]
+            again: i32,
+        }
+
+        let names = HashMap::new();
+        assert_serialize_err(
+            AfterWritten { a: 1, again: 2 },
+            &schema,
+            &names,
+            "Duplicate field name a",
+        );
+        assert_serialize_err(
+            WhileBuffered { b: 1, again: 2 },
+            &schema,
+            &names,
+            "Duplicate field name b",
+        );
+        assert_serialize_err(
+            AfterLastField {
+                a: 1,
+                b: 2,
+                again: 3,
+            },
+            &schema,
+            &names,
+            "Duplicate field name b",
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_753_serialize_record_skip_unknown_field() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Foo",
+            "fields": [
+                {"name": "a", "type": "int"}
+            ]
+        }"#,
+        )?;
+
+        #[derive(Serialize)]
+        struct Foo {
+            a: i32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            unknown: Option<i32>,
+        }
+
+        let names = HashMap::new();
+        assert_serialize_err(
+            Foo {
+                a: 1,
+                unknown: None,
+            },
+            &schema,
+            &names,
+            r#"Missing field in record: "unknown""#,
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_753_serialize_record_entries() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+            "type": "record",
+            "name": "Foo",
+            "fields": [
+                {"name": "a", "type": "int"},
+                {"name": "b", "type": "int", "aliases": ["c"]}
+            ]
+        }"#,
+        )?;
+        let Schema::Record(record) = &schema else {
+            panic!("Expected a record schema!")
+        };
+        let names: HashMap<Name, &Schema> = HashMap::new();
+        let config = Config {
+            names: &names,
+            target_block_size: None,
+            human_readable: false,
+            encoding: PhantomData::<Binary>,
+        };
+
+        let mut buffer = Vec::new();
+        let mut serializer =
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+        serializer.serialize_key("c")?;
+        serializer.serialize_value(&2)?;
+        serializer.serialize_key("a")?;
+        serializer.serialize_value(&1)?;
+        assert_eq!(SerializeMap::end(serializer)?, 2);
+        assert_eq!(buffer, [2, 4]);
+
+        let mut buffer = Vec::new();
+        let mut serializer =
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+        serializer.serialize_entry("c", &2)?;
+        serializer.serialize_entry("a", &1)?;
+        assert_eq!(SerializeMap::end(serializer)?, 2);
+        assert_eq!(buffer, [2, 4]);
+
+        let mut buffer = Vec::new();
+        let mut serializer =
+            RecordSerializer::new(&mut buffer, record, config, None, Binary::NO_BRANCH)?;
+        assert_eq!(
+            serializer
+                .serialize_key("d")
+                .expect_err("d is not a field")
+                .to_string(),
+            "Invalid field name d"
+        );
+        assert_eq!(
+            serializer
+                .serialize_entry("d", &1)
+                .expect_err("d is not a field")
+                .to_string(),
+            "Invalid field name d"
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn avro_rs_414_serialize_char_as_string() -> TestResult {
         let schema = Schema::String;
         let names = HashMap::new();
