@@ -28,7 +28,7 @@ impl Encoding for Binary {
     type Block = ();
 
     const NO_BRANCH: Self::Branch = ();
-    const BLOCKS: bool = true;
+    const ENCODING_USES_BLOCKS: bool = true;
 
     #[inline]
     fn write_null<W: Write>(_: &mut W) -> AvroResult<usize> {

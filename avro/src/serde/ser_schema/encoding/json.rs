@@ -46,7 +46,7 @@ impl Encoding for Json {
     type Block = JsonBlock;
 
     const NO_BRANCH: Self::Branch = false;
-    const BLOCKS: bool = false;
+    const ENCODING_USES_BLOCKS: bool = false;
 
     fn write_null<W: Write>(writer: &mut W) -> AvroResult<usize> {
         write_raw(writer, b"null")

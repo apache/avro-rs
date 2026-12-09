@@ -100,7 +100,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W
         branch: E::Branch,
     ) -> Result<Self, Error> {
         let bytes_written = bytes_written.unwrap_or(0);
-        if !E::BLOCKS || (len.is_some() && config.target_block_size.is_none()) {
+        if !E::ENCODING_USES_BLOCKS || (len.is_some() && config.target_block_size.is_none()) {
             Ok(Self::Direct(DirectBlockSerializer::new(
                 writer,
                 schema,
@@ -281,7 +281,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
     }
 }
 
-/// Only used by encodings with [`BLOCKS`](Encoding::BLOCKS).
+/// Only used by encodings with [`ENCODING_USES_BLOCKS`](Encoding::ENCODING_USES_BLOCKS).
 struct BufferedBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     writer: &'w mut W,
     buffer: Vec<u8>,
@@ -302,7 +302,10 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'
         bytes_written: usize,
         branch: E::Branch,
     ) -> Self {
-        debug_assert!(E::BLOCKS, "Only encodings with blocks buffer them");
+        debug_assert!(
+            E::ENCODING_USES_BLOCKS,
+            "Only encodings with blocks buffer them"
+        );
         Self {
             writer,
             buffer: Vec::with_capacity(target_block_size),

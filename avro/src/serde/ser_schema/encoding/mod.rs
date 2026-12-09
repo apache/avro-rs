@@ -46,7 +46,7 @@ pub trait Encoding {
     /// The [`Branch`](Self::Branch) of a value that is not part of a union.
     const NO_BRANCH: Self::Branch;
     /// Arrays and maps are written in blocks that start with their number of items.
-    const BLOCKS: bool;
+    const ENCODING_USES_BLOCKS: bool;
 
     fn write_null<W: Write>(writer: &mut W) -> AvroResult<usize>;
     fn write_boolean<W: Write>(writer: &mut W, value: bool) -> AvroResult<usize>;
@@ -76,7 +76,7 @@ pub trait Encoding {
     ) -> AvroResult<usize>;
     fn end_record<W: Write>(writer: &mut W) -> AvroResult<usize>;
 
-    /// `len` is only `None` for an encoding without [`BLOCKS`](Self::BLOCKS).
+    /// `len` is only `None` for an encoding without [`ENCODING_USES_BLOCKS`](Self::ENCODING_USES_BLOCKS).
     fn start_block<W: Write>(
         writer: &mut W,
         kind: BlockKind,
