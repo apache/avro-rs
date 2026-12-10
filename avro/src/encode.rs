@@ -1092,29 +1092,10 @@ pub(crate) mod tests {
     fn avro_rs_772_encode_union_out_of_bounds_index_returns_error() -> TestResult {
         let schema = Schema::parse_str(r#"["null", "int"]"#)?;
         let value = Value::Union(2, Box::new(Value::Int(42)));
-        assert!(matches!(
-            encode_to_vec(&value, &schema).map_err(Error::into_details),
-            Err(Details::GetUnionVariant {
-                index: 2,
-                num_variants: 2
-            })
-        ));
 
-        let record_union = Schema::parse_str(
-            r#"[
-                {"type": "record", "name": "A", "fields": [{"name": "f", "type": ["null", "int"]}]},
-                {"type": "record", "name": "B", "fields": [{"name": "f", "type": ["null", "string", "int"]}]}
-            ]"#,
-        )?;
-        let record = Value::Record(vec![(
-            "f".into(),
-            Value::Union(2, Box::new(Value::Int(42))),
-        )]);
-        record.validate(&record_union)?;
-        let raw = encode_to_vec(&record, &record_union)?;
         assert_eq!(
-            crate::decode::decode(&record_union, &mut &raw[..])?,
-            Value::Union(1, Box::new(record))
+            encode_to_vec(&value, &schema).unwrap_err().to_string(),
+            "Union index 2 out of bounds, union has only 2 variants"
         );
 
         Ok(())

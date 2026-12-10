@@ -173,7 +173,7 @@ pub enum Details {
     #[error("Map key is not a string; key type is {0:?}")]
     MapKeyType(ValueKind),
 
-    #[error("Union index {index} out of bounds: {num_variants}")]
+    #[error("Union index {index} out of bounds, union has only {num_variants} variants")]
     GetUnionVariant { index: i64, num_variants: usize },
 
     #[error(
