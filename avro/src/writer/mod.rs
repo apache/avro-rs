@@ -17,9 +17,10 @@
 
 //! Logic handling writing in Avro format at user level.
 use crate::types::{SchemaPath, ValuePath};
+use crate::util::zig_i64;
 use crate::{
     AvroResult, Codec, Error,
-    encode::{encode, encode_internal, encode_to_vec},
+    encode::{encode, encode_internal},
     error::Details,
     schema::{ResolvedSchema, Schema},
     serde::ser_schema::{Config, SchemaAwareSerializer},
@@ -409,12 +410,20 @@ impl<'a, W: Write> Writer<'a, W> {
         let num_values = self.num_values;
         let stream_len = self.buffer.len();
 
-        num_bytes += self.append_raw(&num_values.try_into()?, &Schema::Long)?
-            + self.append_raw(&stream_len.try_into()?, &Schema::Long)?
-            + self
-                .writer
-                .write(self.buffer.as_ref())
-                .map_err(Details::WriteBytes)?
+        num_bytes += zig_i64(
+            num_values
+                .try_into()
+                .map_err(|e| Details::ConvertUsizeToI64(e, num_values))?,
+            &mut self.writer,
+        )? + zig_i64(
+            stream_len
+                .try_into()
+                .map_err(|e| Details::ConvertUsizeToI64(e, stream_len))?,
+            &mut self.writer,
+        )? + self
+            .writer
+            .write(self.buffer.as_ref())
+            .map_err(Details::WriteBytes)?
             + self.append_marker()?;
 
         self.buffer.clear();
@@ -472,11 +481,6 @@ impl<'a, W: Write> Writer<'a, W> {
         self.writer
             .write(&self.marker)
             .map_err(|e| Details::WriteMarker(e).into())
-    }
-
-    /// Append a raw Avro Value to the payload avoiding to encode it again.
-    fn append_raw(&mut self, value: &Value, schema: &Schema) -> AvroResult<usize> {
-        self.append_bytes(encode_to_vec(value, schema)?.as_ref())
     }
 
     /// Append pure bytes to the payload.
