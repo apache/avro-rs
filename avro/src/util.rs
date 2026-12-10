@@ -49,6 +49,63 @@ pub const DEFAULT_SERDE_HUMAN_READABLE: bool = false;
 // crate-visible for testing
 pub(crate) static SERDE_HUMAN_READABLE: OnceLock<bool> = OnceLock::new();
 
+/// Accept specific non-conforming behavior required for compatibility with some SDKs
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub struct Quirks {
+    inner: quirks::QuirksInner,
+}
+
+impl Quirks {
+    /// Shorthand for [`Quirks::new().allow_duplicate_aliases()`](Self::allow_duplicate_aliases).
+    pub const ALLOW_DUPLICATE_ALIASES: Quirks = Quirks::new().allow_duplicate_aliases();
+
+    /// Create a new object with no quirks set.
+    pub const fn new() -> Self {
+        Self {
+            inner: quirks::QuirksInner::empty(),
+        }
+    }
+
+    /// Allow aliases to be duplicates of field names and other field aliases.
+    ///
+    /// Field names take priority over aliases, and for duplicate aliases the first occurring alias
+    /// is used.
+    pub const fn allow_duplicate_aliases(self) -> Self {
+        Self {
+            inner: self.inner.union(quirks::QuirksInner::DUPLICATE_ALIASES),
+        }
+    }
+
+    /// Disallow aliases to be duplicates of field names and other field aliases.
+    ///
+    /// This is the default.
+    pub const fn deny_duplicate_aliases(self) -> Self {
+        Self {
+            inner: self
+                .inner
+                .difference(quirks::QuirksInner::DUPLICATE_ALIASES),
+        }
+    }
+
+    pub(crate) const fn duplicate_aliases_are_allowed(self) -> bool {
+        self.inner.contains(quirks::QuirksInner::DUPLICATE_ALIASES)
+    }
+}
+
+mod quirks {
+    use bitflags::bitflags;
+
+    bitflags! {
+        /// Internal representations of the quirks
+        ///
+        /// This is private so we can change the size and supported flags without breaking changes.
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct QuirksInner: u8 {
+            const DUPLICATE_ALIASES = 0b00000001;
+        }
+    }
+}
+
 pub(crate) trait MapHelper {
     fn string(&mut self, key: &'static str) -> AvroResult<Option<String>>;
 
@@ -404,6 +461,24 @@ mod tests {
     fn test_safe_len() -> TestResult {
         assert_eq!(42usize, safe_len(42usize)?);
         assert!(safe_len(1024 * 1024 * 1024).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_762_quirks() -> TestResult {
+        assert_eq!(Quirks::new(), Quirks::default());
+        assert_eq!(
+            Quirks::new()
+                .allow_duplicate_aliases()
+                .deny_duplicate_aliases(),
+            Quirks::new()
+        );
+
+        let allow = Quirks::new().allow_duplicate_aliases();
+        assert!(allow.duplicate_aliases_are_allowed());
+        let deny = Quirks::new().deny_duplicate_aliases();
+        assert!(!deny.duplicate_aliases_are_allowed());
 
         Ok(())
     }

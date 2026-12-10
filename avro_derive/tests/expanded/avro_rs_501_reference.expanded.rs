@@ -58,7 +58,9 @@ impl<'a> ::apache_avro::AvroSchemaComponent for A<'a> {
                         fields
                     })
                     .name(name)
-                    .build(),
+                    .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
+                    .build()
+                    .expect("Duplicate field names are not allowed"),
             )
         }
     }

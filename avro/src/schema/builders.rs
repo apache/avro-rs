@@ -19,6 +19,7 @@ use crate::schema::{
     Alias, ArraySchema, EnumSchema, FixedSchema, MapSchema, Name, RecordField, RecordSchema,
     UnionSchema,
 };
+use crate::util::Quirks;
 use crate::{AvroResult, Schema};
 use bon::bon;
 use serde_json::Value as JsonValue;
@@ -104,15 +105,19 @@ impl Schema {
         aliases: Option<Vec<Alias>>,
         doc: Option<String>,
         #[builder(default)] attributes: BTreeMap<String, JsonValue>,
-    ) -> Self {
+        /// In `relaxed` mode duplicate aliases are accepted to match the implementation of some SDKs.
+        #[builder(default)]
+        quirks: Quirks,
+    ) -> AvroResult<Self> {
         let record_schema = RecordSchema::builder()
             .name(name)
-            .fields(fields)
             .aliases(aliases)
             .doc(doc)
             .attributes(attributes)
-            .build();
-        Schema::Record(record_schema)
+            .quirks(quirks)
+            .fields(fields)
+            .build()?;
+        Ok(Schema::Record(record_schema))
     }
 
     /// Returns a [`Schema::Union`] with the given variants.
@@ -234,7 +239,7 @@ mod tests {
     fn avro_rs_472_record_builder_only_mandatory() -> TestResult {
         let name = Name::new("record_builder")?;
 
-        let schema = Schema::record(name.clone()).build();
+        let schema = Schema::record(name.clone()).build()?;
 
         if let Schema::Record(record_schema) = schema {
             assert_eq!(record_schema.name, name);
@@ -273,7 +278,7 @@ mod tests {
             .aliases(aliases.clone())
             .doc(doc.into())
             .attributes(attributes.clone())
-            .build();
+            .build()?;
 
         if let Schema::Record(fixed_schema) = schema {
             assert_eq!(fixed_schema.name, name);

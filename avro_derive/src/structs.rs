@@ -67,7 +67,9 @@ fn normal(
                 .maybe_doc(#record_doc)
                 .fields(#record_fields_expr)
                 .name(name)
-                .build()
+                // Serde allows duplicate aliases
+                .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
+                .build().expect("Duplicate field names are not allowed")
         )
     };
 

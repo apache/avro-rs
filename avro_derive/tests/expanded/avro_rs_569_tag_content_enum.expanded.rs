@@ -77,7 +77,8 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                         .aliases(::std::option::Option::None)
                         .doc(::std::option::Option::None)
                         .fields(fields)
-                        .build(),
+                        .build()
+                        .expect("Unreachable! tag name cannot equal content name"),
                 )
             }
         }

@@ -184,7 +184,9 @@ pub fn to_implementation(
             .aliases(#enum_aliases)
             .doc(#doc)
             .fields(fields)
-            .build()
+            // Serde allows duplicate aliases
+            .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
+            .build().expect("Duplicate field names are not allowed")
         )
     }};
 

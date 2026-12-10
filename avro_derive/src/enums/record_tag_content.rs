@@ -128,7 +128,7 @@ pub fn to_implementation(
             .aliases(#enum_aliases)
             .doc(#doc)
             .fields(fields)
-            .build()
+            .build().expect("Unreachable! tag name cannot equal content name")
         )
     }};
 
