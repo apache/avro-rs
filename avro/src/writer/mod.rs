@@ -23,12 +23,12 @@ use crate::{
     encode::{encode, encode_internal, encode_to_vec},
     error::Details,
     schema::{ResolvedSchema, Schema},
-    serde::ser_schema::{Config, SchemaAwareSerializer},
+    serde::ser_schema::{Binary, Config, SchemaAwareSerializer},
     types::Value,
     util::is_human_readable,
 };
 use serde::Serialize;
-use std::{collections::HashMap, io::Write, mem::ManuallyDrop};
+use std::{collections::HashMap, io::Write, marker::PhantomData, mem::ManuallyDrop};
 
 pub mod datum;
 pub mod single_object;
@@ -300,6 +300,7 @@ impl<'a, W: Write> Writer<'a, W> {
             names: self.resolved_schema.get_names(),
             target_block_size: self.map_array_target_block_size,
             human_readable: self.human_readable,
+            encoding: PhantomData::<Binary>,
         };
 
         value.serialize(SchemaAwareSerializer::new(
