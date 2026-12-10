@@ -220,10 +220,7 @@ pub(crate) fn encode_internal<W: Write, S: Borrow<Schema>>(
         Value::Enum(i, _) => encode_int(*i as i32, writer),
         Value::Union(idx, item) => {
             if let Schema::Union(ref inner) = *schema {
-                let inner_schema = inner
-                    .schemas
-                    .get(*idx as usize)
-                    .expect("Invalid Union validation occurred");
+                let inner_schema = inner.get_variant(*idx as usize)?;
                 encode_long(*idx as i64, &mut *writer)?;
                 encode_internal(item, inner_schema, names, enclosing_namespace, &mut *writer)
             } else {
@@ -1089,6 +1086,19 @@ pub(crate) mod tests {
                 );
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_772_encode_union_out_of_bounds_index_returns_error() -> TestResult {
+        let schema = Schema::parse_str(r#"["null", "int"]"#)?;
+        let value = Value::Union(2, Box::new(Value::Int(42)));
+
+        assert_eq!(
+            encode_to_vec(&value, &schema).unwrap_err().to_string(),
+            "Union index 2 out of bounds, union has only 2 variants"
+        );
 
         Ok(())
     }
