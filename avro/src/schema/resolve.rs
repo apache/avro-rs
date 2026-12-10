@@ -20,7 +20,9 @@ use crate::schema::{
     DecimalSchema, EnumSchema, FixedSchema, InnerDecimalSchema, NamesRef, NamespaceRef,
     RecordSchema, UnionSchema, UuidSchema,
 };
+use crate::util::Quirks;
 use crate::{AvroResult, Error, Schema};
+use bon::bon;
 use self_cell::self_cell;
 use std::collections::HashMap;
 
@@ -28,6 +30,52 @@ use std::collections::HashMap;
 pub struct ResolvedSchema<'s> {
     pub(super) names_ref: NamesRef<'s>,
     schemata: Vec<&'s Schema>,
+}
+
+#[bon]
+impl<'s> ResolvedSchema<'s> {
+    #[builder]
+    pub fn builder<'n>(
+        schemata: Vec<&'s Schema>,
+        #[builder(default)] enclosing_namespace: NamespaceRef<'n>,
+        known_schemata: Option<&'n NamesRef<'n>>,
+        #[builder(default)] quirks: Quirks,
+    ) -> AvroResult<Self> {
+        let mut names = HashMap::new();
+        if let Some(known_schemata) = known_schemata {
+            resolve_names_with_schemata(
+                schemata.iter().copied(),
+                &mut names,
+                enclosing_namespace,
+                known_schemata,
+                quirks,
+            )?;
+        } else {
+            resolve_names_with_schemata(
+                schemata.iter().copied(),
+                &mut names,
+                enclosing_namespace,
+                &HashMap::new(),
+                quirks,
+            )?;
+        }
+        Ok(ResolvedSchema {
+            names_ref: names,
+            schemata,
+        })
+    }
+}
+
+impl<'s, 'n, S: resolved_schema_builder::State> ResolvedSchemaBuilder<'s, 'n, S> {
+    pub fn schema(
+        self,
+        value: &'s Schema,
+    ) -> ResolvedSchemaBuilder<'s, 'n, resolved_schema_builder::SetSchemata<S>>
+    where
+        S::Schemata: resolved_schema_builder::IsUnset,
+    {
+        self.schemata(vec![value])
+    }
 }
 
 impl<'s> ResolvedSchema<'s> {
@@ -69,6 +117,7 @@ impl<'s> ResolvedSchema<'s> {
             &mut names,
             enclosing_namespace,
             known_schemata,
+            Quirks::default(),
         )?;
         Ok(ResolvedSchema {
             names_ref: names,
@@ -112,10 +161,14 @@ pub struct ResolvedOwnedSchema {
 
 impl ResolvedOwnedSchema {
     pub fn new(root_schema: Schema) -> AvroResult<Self> {
+        Self::new_with_quirks(root_schema, Quirks::default())
+    }
+
+    pub fn new_with_quirks(root_schema: Schema, quirks: Quirks) -> AvroResult<Self> {
         Ok(Self {
             inner: InnerResolvedOwnedSchema::try_new(root_schema, |schema: &Schema| {
                 let mut names = HashMap::new();
-                resolve_names(schema, &mut names, None, &HashMap::new())?;
+                resolve_names(schema, &mut names, None, &HashMap::new(), quirks)?;
                 Ok::<_, Error>(names)
             })?,
         })
@@ -145,17 +198,26 @@ pub fn resolve_names<'s, 'n>(
     names: &mut NamesRef<'s>,
     enclosing_namespace: NamespaceRef,
     known_schemata: &NamesRef<'n>,
+    quirks: Quirks,
 ) -> AvroResult<()> {
     match schema {
-        Schema::Array(schema) => {
-            resolve_names(&schema.items, names, enclosing_namespace, known_schemata)
-        }
-        Schema::Map(schema) => {
-            resolve_names(&schema.types, names, enclosing_namespace, known_schemata)
-        }
+        Schema::Array(schema) => resolve_names(
+            &schema.items,
+            names,
+            enclosing_namespace,
+            known_schemata,
+            quirks,
+        ),
+        Schema::Map(schema) => resolve_names(
+            &schema.types,
+            names,
+            enclosing_namespace,
+            known_schemata,
+            quirks,
+        ),
         Schema::Union(UnionSchema { schemas, .. }) => {
             for schema in schemas {
-                resolve_names(schema, names, enclosing_namespace, known_schemata)?;
+                resolve_names(schema, names, enclosing_namespace, known_schemata, quirks)?;
             }
             Ok(())
         }
@@ -168,10 +230,16 @@ pub fn resolve_names<'s, 'n>(
         })
         | Schema::Duration(FixedSchema { name, .. }) => {
             let fully_qualified_name = name.fully_qualified_name(enclosing_namespace).into_owned();
-            if names.contains_key(&fully_qualified_name)
-                || known_schemata.contains_key(&fully_qualified_name)
+            if let Some(existing_schema) = names
+                .get(&fully_qualified_name)
+                .or_else(|| known_schemata.get(&fully_qualified_name))
+                .copied()
             {
-                Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                if quirks.identical_named_types_are_allowed() && existing_schema == schema {
+                    Ok(())
+                } else {
+                    Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                }
             } else {
                 names.insert(fully_qualified_name, schema);
                 Ok(())
@@ -179,10 +247,16 @@ pub fn resolve_names<'s, 'n>(
         }
         Schema::Record(RecordSchema { name, fields, .. }) => {
             let fully_qualified_name = name.fully_qualified_name(enclosing_namespace).into_owned();
-            if names.contains_key(&fully_qualified_name)
-                || known_schemata.contains_key(&fully_qualified_name)
+            if let Some(existing_schema) = names
+                .get(&fully_qualified_name)
+                .or_else(|| known_schemata.get(&fully_qualified_name))
+                .copied()
             {
-                Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                if quirks.identical_named_types_are_allowed() && existing_schema == schema {
+                    Ok(())
+                } else {
+                    Err(Details::AmbiguousSchemaDefinition(fully_qualified_name).into())
+                }
             } else {
                 let record_namespace = fully_qualified_name.namespace().map(ToString::to_string);
                 names.insert(fully_qualified_name, schema);
@@ -192,6 +266,7 @@ pub fn resolve_names<'s, 'n>(
                         names,
                         record_namespace.as_deref(),
                         known_schemata,
+                        quirks,
                     )?;
                 }
                 Ok(())
@@ -216,9 +291,10 @@ pub fn resolve_names_with_schemata<'s, 'n>(
     names: &mut NamesRef<'s>,
     enclosing_namespace: NamespaceRef,
     known_schemata: &NamesRef<'n>,
+    quirks: Quirks,
 ) -> AvroResult<()> {
     for schema in schemata {
-        resolve_names(schema, names, enclosing_namespace, known_schemata)?;
+        resolve_names(schema, names, enclosing_namespace, known_schemata, quirks)?;
     }
     Ok(())
 }
@@ -226,8 +302,9 @@ pub fn resolve_names_with_schemata<'s, 'n>(
 #[cfg(test)]
 mod tests {
     use super::{ResolvedOwnedSchema, ResolvedSchema};
+    use crate::util::Quirks;
     use crate::{
-        Schema,
+        Schema, Writer,
         schema::{Name, NamesRef},
     };
     use apache_avro_test_helper::TestResult;
@@ -1024,6 +1101,54 @@ mod tests {
             result.to_string(),
             "Two named schema defined for same fullname: duplicated_name."
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_identical_repeated_named_types() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{"type": "record", "name": "r", "fields": [
+          {"name": "a", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 2}},
+          {"name": "b", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 2}}
+        ]}"#,
+        )?;
+        let err = ResolvedSchema::try_from(&schema).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Two named schema defined for same fullname: decimal_10_2."
+        );
+
+        let Err(err) = Writer::new(&schema, Vec::new()) else {
+            panic!("Expected an error")
+        };
+        assert_eq!(
+            err.to_string(),
+            "Two named schema defined for same fullname: decimal_10_2."
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_708_identical_repeated_named_types_with_quirks() -> TestResult {
+        let quirks = Quirks::new().allow_identical_named_types();
+        let schema = Schema::parse_str(
+            r#"{"type": "record", "name": "r", "fields": [
+          {"name": "a", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 2}},
+          {"name": "b", "type": {"type": "fixed", "name": "decimal_10_2", "size": 5, "logicalType": "decimal", "precision": 10, "scale": 2}}
+        ]}"#,
+        )?;
+        ResolvedSchema::builder()
+            .schema(&schema)
+            .quirks(quirks)
+            .build()?;
+
+        let _writer = Writer::builder()
+            .schema(&schema)
+            .writer(Vec::new())
+            .quirks(quirks)
+            .build()?;
 
         Ok(())
     }

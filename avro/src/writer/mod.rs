@@ -17,6 +17,7 @@
 
 //! Logic handling writing in Avro format at user level.
 use crate::types::{SchemaPath, ValuePath};
+use crate::util::Quirks;
 use crate::{
     AvroResult, Codec, Error,
     encode::{encode, encode_internal, encode_to_vec},
@@ -84,11 +85,20 @@ impl<'a, W: Write> Writer<'a, W> {
         /// When set to `None` all values will be written in a single block. This can be faster as no
         /// intermediate buffer is used, but seeking through written data will be slower.
         map_array_target_block_size: Option<usize>,
+        /// Accept some non-conforming behavior required for compatibility with some SDKs
+        #[builder(default)]
+        quirks: Quirks,
     ) -> AvroResult<Self> {
         let resolved_schema = if let Some(schemata) = schemata {
-            ResolvedSchema::try_from(schemata)?
+            ResolvedSchema::builder()
+                .schemata(schemata)
+                .quirks(quirks)
+                .build()?
         } else {
-            ResolvedSchema::try_from(schema)?
+            ResolvedSchema::builder()
+                .schema(schema)
+                .quirks(quirks)
+                .build()?
         };
         Ok(Self {
             schema,
