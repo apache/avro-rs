@@ -372,12 +372,6 @@ pub(crate) fn encode_internal<W: Write, S: Borrow<Schema>>(
     }
 }
 
-pub fn encode_to_vec(value: &Value, schema: &Schema) -> AvroResult<Vec<u8>> {
-    let mut buffer = Vec::new();
-    encode(value, schema, &mut buffer)?;
-    Ok(buffer)
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_fun_call)]
 pub(crate) mod tests {
@@ -389,6 +383,12 @@ pub(crate) mod tests {
 
     pub(crate) fn success(value: &Value, schema: &Schema) -> String {
         format!("Value: {value:?}\n should encode with schema:\n{schema:?}")
+    }
+
+    fn encode_to_vec(value: &Value, schema: &Schema) -> AvroResult<Vec<u8>> {
+        let mut buffer = Vec::new();
+        encode(value, schema, &mut buffer)?;
+        Ok(buffer)
     }
 
     #[test]
