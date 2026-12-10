@@ -693,4 +693,39 @@ mod field_attributes {
         .unwrap();
         assert_eq!(schema, TestStructWithBytes::get_schema());
     }
+
+    #[test]
+    fn avro_rs_762_alias_is_duplicate_of_field_name() {
+        #[derive(Debug, Serialize, Deserialize, AvroSchema, Clone, PartialEq)]
+        struct Foo {
+            #[serde(alias = "a")]
+            a: String,
+            b: i32,
+        }
+
+        let schema = r#"
+        {
+            "type":"record",
+            "name":"Foo",
+            "fields": [
+                {
+                    "name":"a",
+                    "type":"string"
+                },
+                {
+                    "name":"b",
+                    "type":"int"
+                }
+            ]
+        }
+        "#;
+
+        let schema = Schema::parse_str(schema).unwrap();
+        assert_eq!(schema, Foo::get_schema());
+
+        serde_assert(Foo {
+            a: "spam".to_string(),
+            b: 321,
+        });
+    }
 }

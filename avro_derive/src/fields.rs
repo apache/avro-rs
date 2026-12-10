@@ -187,7 +187,9 @@ pub fn named_fields_to_schema(
                 .maybe_doc(#record_doc)
                 .fields(#record_fields_expr)
                 .name(#name_expr)
-                .build().expect("Duplicate field or alias names detected")
+                // Serde allows duplicate aliases
+                .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
+                .build().expect("Duplicate field names are not allowed")
         )
     })
 }
@@ -224,7 +226,9 @@ pub fn unnamed_fields_to_schema(
                 .fields(#record_fields_expr)
                 .attributes(#attributes_expr)
                 .name(#name_expr)
-                .build().expect("Duplicate field or alias names detected")
+                // Serde allows duplicate aliases
+                .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
+                .build().expect("Duplicate field names are not allowed")
         )
     })
 }

@@ -128,7 +128,7 @@ pub fn to_implementation(
             .aliases(#enum_aliases)
             .doc(#doc)
             .fields(fields)
-            .build().expect("Duplicate field or alias names detected")
+            .build().expect("Unreachable! tag name cannot equal content name")
         )
     }};
 

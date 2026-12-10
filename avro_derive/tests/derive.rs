@@ -1778,7 +1778,7 @@ fn avro_rs_247_serde_nested_flatten_support() {
 
 #[test]
 #[should_panic(
-    expected = "Duplicate field or alias names detected: Error { details: Duplicate field name 'a' at position 0 and 1 }"
+    expected = "Duplicate field names are not allowed: Error { details: Duplicate field name 'a' at position 0 and 1 }"
 )]
 fn avro_rs_247_serde_flatten_support_duplicate_field_name() {
     #[derive(Debug, Serialize, Deserialize, AvroSchema, Clone, PartialEq)]

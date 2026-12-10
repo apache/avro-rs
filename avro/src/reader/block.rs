@@ -295,7 +295,7 @@ impl<'r, R: Read> Block<'r, R> {
             self.writer_schema =
                 Schema::parse_with_names(json, self.names_refs.clone(), self.quirks)?;
         } else {
-            self.writer_schema = Schema::parse(json)?;
+            self.writer_schema = Schema::parse_with_names(json, Names::new(), self.quirks)?;
             let mut names = HashMap::new();
             resolve_names(&self.writer_schema, &mut names, None, &HashMap::new())?;
             self.names_refs = names.into_iter().map(|(n, s)| (n, s.clone())).collect();

@@ -2145,13 +2145,13 @@ mod tests {
             AfterWritten { a: 1, again: 2 },
             &schema,
             &names,
-            "Duplicate field name a",
+            "'a' is serialized twice",
         );
         assert_serialize_err(
             WhileBuffered { b: 1, again: 2 },
             &schema,
             &names,
-            "Duplicate field name b",
+            "'b' is serialized twice",
         );
         assert_serialize_err(
             AfterLastField {
@@ -2161,7 +2161,7 @@ mod tests {
             },
             &schema,
             &names,
-            "Duplicate field name b",
+            "'b' is serialized twice",
         );
 
         Ok(())

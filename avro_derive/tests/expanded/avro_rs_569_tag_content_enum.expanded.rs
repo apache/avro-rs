@@ -78,7 +78,7 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                         .doc(::std::option::Option::None)
                         .fields(fields)
                         .build()
-                        .expect("Duplicate field or alias names detected"),
+                        .expect("Unreachable! tag name cannot equal content name"),
                 )
             }
         }
