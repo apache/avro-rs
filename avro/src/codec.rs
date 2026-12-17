@@ -79,10 +79,28 @@ impl From<Codec> for Value {
     }
 }
 
-impl Codec {
-    /// Compress a stream of bytes in-place.
-    pub fn compress(self, stream: &mut Vec<u8>) -> AvroResult<()> {
-        match self {
+/// Compression state owned by an object container writer.
+pub(crate) struct CodecWriter {
+    codec: Codec,
+    #[cfg(feature = "zstandard")]
+    zstd_context: Option<zstd::zstd_safe::CCtx<'static>>,
+}
+
+impl CodecWriter {
+    pub(crate) fn new(codec: Codec) -> Self {
+        Self {
+            codec,
+            #[cfg(feature = "zstandard")]
+            zstd_context: None,
+        }
+    }
+
+    pub(crate) fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    pub(crate) fn compress(&mut self, stream: &mut Vec<u8>) -> AvroResult<()> {
+        match self.codec {
             Codec::Null => (),
             Codec::Deflate(settings) => {
                 let compressed =
@@ -107,7 +125,21 @@ impl Codec {
             #[cfg(feature = "zstandard")]
             Codec::Zstandard(settings) => {
                 use std::io::Write;
-                let mut encoder = zstd::Encoder::new(Vec::new(), settings.compression_level as i32)
+                use zstd::zstd_safe::{CCtx, CParameter};
+
+                let context = if let Some(context) = &mut self.zstd_context {
+                    context
+                } else {
+                    self.zstd_context.insert(CCtx::try_create().ok_or_else(|| {
+                        Details::ZstdCompress(std::io::ErrorKind::OutOfMemory.into())
+                    })?)
+                };
+                // Each block is a separate frame, but the context's workspace is reused.
+                let mut encoder = zstd::Encoder::with_context(Vec::new(), context);
+                encoder
+                    .set_parameter(CParameter::CompressionLevel(
+                        settings.compression_level.into(),
+                    ))
                     .map_err(Details::ZstdCompress)?;
                 encoder.write_all(stream).map_err(Details::ZstdCompress)?;
                 *stream = encoder.finish().map_err(Details::ZstdCompress)?;
@@ -139,6 +171,13 @@ impl Codec {
         };
 
         Ok(())
+    }
+}
+
+impl Codec {
+    /// Compress a stream of bytes in-place.
+    pub fn compress(self, stream: &mut Vec<u8>) -> AvroResult<()> {
+        CodecWriter::new(self).compress(stream)
     }
 
     /// Decompress a stream of bytes in-place.
@@ -377,6 +416,23 @@ mod tests {
     #[test]
     fn zstd_compress_and_decompress() -> TestResult {
         compress_and_decompress(Codec::Zstandard(zstandard::ZstandardSettings::default()))
+    }
+
+    #[cfg(feature = "zstandard")]
+    #[test]
+    fn zstd_writer_frames_match_codec() -> TestResult {
+        for level in [0, 9] {
+            let codec = Codec::Zstandard(zstandard::ZstandardSettings::new(level));
+            let mut writer = CodecWriter::new(codec);
+            for input in [INPUT.to_vec(), vec![42; 64_000], INPUT.to_vec()] {
+                let mut expected = input.clone();
+                codec.compress(&mut expected)?;
+                let mut actual = input;
+                writer.compress(&mut actual)?;
+                assert_eq!(actual, expected);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(feature = "bzip")]
