@@ -1192,6 +1192,22 @@ fn pcf_map(schema: &Map<String, JsonValue>, defined_names: &mut HashSet<String>)
             continue;
         }
 
+        if typ == Some("record")
+            && k == "fields"
+            && let Some(arr) = v.as_array()
+        {
+            let inter = arr
+                .iter()
+                .map(|field| match field {
+                    JsonValue::Object(map) => pcf_record_field(map, defined_names),
+                    json => panic!("got invalid JSON value for canonical form of field: {json}"),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            fields.push((k, format!("{}:[{inter}]", pcf_string(k))));
+            continue;
+        }
+
         // For anything else, recursively process the result.
         fields.push((
             k,
@@ -1213,6 +1229,19 @@ fn pcf_map(schema: &Map<String, JsonValue>, defined_names: &mut HashSet<String>)
         .collect::<Vec<_>>()
         .join(",");
     format!("{{{inter}}}")
+}
+
+fn pcf_record_field(field: &Map<String, JsonValue>, defined_names: &mut HashSet<String>) -> String {
+    let name = field
+        .get("name")
+        .and_then(|v| v.as_str())
+        .expect("Record field must have a string `name`");
+    let ty = field.get("type").expect("Record field must have a `type`");
+    format!(
+        r#"{{"name":{},"type":{}}}"#,
+        pcf_string(name),
+        parsing_canonical_form(ty, defined_names)
+    )
 }
 
 fn is_named_type(typ: Option<&str>) -> bool {
@@ -5406,6 +5435,264 @@ mod tests {
             result.to_string(),
             "Invalid schema: There is no type called 'enum', if you meant to define a non-primitive schema, it should be defined inside `type` attribute."
         );
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_508_allow_overriding_type_names() -> TestResult {
+        for type_name in ["record", "enum", "array", "map", "fixed", "union"] {
+            let def = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "{type_name}",
+                    "fields": [{{
+                        "name": "foo",
+                        "type": "string"
+                    }}]
+                }}"#
+            );
+            let consumer = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "Spam",
+                    "fields": [
+                        {{"name": "bar", "type": "{type_name}"}},
+                        {{"name": "opt", "type": ["null", "{type_name}"]}},
+                        {{"name": "items_of", "type": {{"type": "array", "items": "{type_name}"}}}},
+                        {{"name": "map_of", "type": {{"type": "map", "values": "{type_name}"}}}},
+                        {{"name": "real_fixed", "type": {{"type": "fixed", "name": "RealFixed", "size": 4}}}}
+                    ]
+                }}"#
+            );
+
+            for (pair, consumer_idx) in [([&def, &consumer], 1), ([&consumer, &def], 0)] {
+                let schemas = Schema::parse_list(pair)?;
+                let Schema::Record(spam) = &schemas[consumer_idx] else {
+                    panic!("Expected Schema::Record, got {:?}", schemas[consumer_idx]);
+                };
+                let expected_ref = Schema::Ref {
+                    name: Name::new(type_name)?,
+                };
+                assert_eq!(spam.fields[0].schema, expected_ref);
+                assert_eq!(
+                    spam.fields[1].schema,
+                    Schema::Union(UnionSchema::new(vec![Schema::Null, expected_ref.clone()])?)
+                );
+                assert_eq!(
+                    spam.fields[2].schema,
+                    Schema::array(expected_ref.clone()).build()
+                );
+                assert_eq!(spam.fields[3].schema, Schema::map(expected_ref).build());
+                assert!(matches!(spam.fields[4].schema, Schema::Fixed(_)));
+                ResolvedSchema::new_with_schemata(vec![
+                    &schemas[1 - consumer_idx],
+                    &schemas[consumer_idx],
+                ])?;
+            }
+
+            let (root_ref, schemata) =
+                Schema::parse_str_with_list(&format!(r#""{type_name}""#), [&consumer, &def])?;
+            assert_eq!(
+                root_ref,
+                Schema::Ref {
+                    name: Name::new(type_name)?
+                }
+            );
+            assert_eq!(schemata.len(), 2);
+
+            let ns_def = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "{type_name}",
+                    "namespace": "com.example",
+                    "fields": [{{"name": "foo", "type": "string"}}]
+                }}"#
+            );
+            let ns_consumer = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "Spam",
+                    "namespace": "com.example",
+                    "fields": [{{"name": "bar", "type": "{type_name}"}}]
+                }}"#
+            );
+            for (pair, consumer_idx) in [([&ns_def, &ns_consumer], 1), ([&ns_consumer, &ns_def], 0)]
+            {
+                let schemas = Schema::parse_list(pair)?;
+                let Schema::Record(spam) = &schemas[consumer_idx] else {
+                    panic!("Expected Schema::Record, got {:?}", schemas[consumer_idx]);
+                };
+                assert_eq!(
+                    spam.fields[0].schema,
+                    Schema::Ref {
+                        name: Name::new(format!("com.example.{type_name}"))?
+                    }
+                );
+            }
+        }
+
+        let mutual = Schema::parse_list([
+            r#"{
+                "type": "record",
+                "name": "fixed",
+                "fields": [{"name": "other", "type": "enum"}]
+            }"#,
+            r#"{
+                "type": "record",
+                "name": "enum",
+                "fields": [{"name": "other", "type": "fixed"}]
+            }"#,
+        ])?;
+        assert_eq!(mutual.len(), 2);
+        let [Schema::Record(fixed_rec), Schema::Record(enum_rec)] = mutual.as_slice() else {
+            panic!("Expected two Schema::Record items, got {mutual:?}");
+        };
+        assert_eq!(fixed_rec.name, Name::new("fixed")?);
+        assert_eq!(fixed_rec.fields[0].name, "other");
+        assert_eq!(
+            fixed_rec.fields[0].schema,
+            Schema::Ref {
+                name: Name::new("enum")?
+            }
+        );
+        assert_eq!(enum_rec.name, Name::new("enum")?);
+        assert_eq!(enum_rec.fields[0].name, "other");
+        assert_eq!(
+            enum_rec.fields[0].schema,
+            Schema::Ref {
+                name: Name::new("fixed")?
+            }
+        );
+        assert_eq!(
+            mutual[0].independent_canonical_form(&mutual)?,
+            r#"{"name":"fixed","type":"record","fields":[{"name":"other","type":{"name":"enum","type":"record","fields":[{"name":"other","type":"fixed"}]}}]}"#
+        );
+
+        let flattened_with_def = Schema::parse_str(
+            r#"{
+                "type": "record",
+                "name": "flattened",
+                "fields": [
+                    {
+                        "name": "FixedTypeDef",
+                        "type": {"name": "fixed", "type": "enum", "symbols": ["A", "B"]}
+                    },
+                    {
+                        "name": "FixedType",
+                        "type": "fixed",
+                        "size": 12,
+                        "logicalType": "decimal",
+                        "precision": 28,
+                        "scale": 15
+                    }
+                ]
+            }"#,
+        )?;
+        let Schema::Record(flattened) = flattened_with_def else {
+            panic!("Expected Schema::Record, got {flattened_with_def:?}");
+        };
+        assert_eq!(
+            flattened.fields[1].schema,
+            Schema::Ref {
+                name: Name::new("fixed")?
+            }
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_508_undefined_complex_type_names_return_error() -> TestResult {
+        for type_name in ["record", "enum", "fixed", "array", "map"] {
+            let schema_str = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "Example",
+                    "namespace": "com.schema",
+                    "fields": [{{"name": "bad", "type": "{type_name}"}}]
+                }}"#
+            );
+            let err = Schema::parse_str(&schema_str).unwrap_err().into_details();
+            assert!(
+                matches!(err, Details::InvalidSchemaRecord(ref name) if name == type_name),
+                "Expected InvalidSchemaRecord({type_name}), got {err:?}"
+            );
+        }
+
+        let missing_qualified = Schema::parse_str(
+            r#"{
+                "type": "record",
+                "name": "Example",
+                "fields": [{"name": "missing", "type": "com.schema.enum"}]
+            }"#,
+        )
+        .unwrap_err()
+        .into_details();
+        assert!(
+            matches!(missing_qualified, Details::ParsePrimitive(ref name) if name == "com.schema.enum"),
+            "Expected ParsePrimitive(com.schema.enum), got {missing_qualified:?}"
+        );
+
+        let object_ref_without_fields = Schema::parse_str(
+            r#"{
+                "type": "record",
+                "name": "record",
+                "fields": [
+                    {"name": "invalid_object", "type": {"type": "record"}}
+                ]
+            }"#,
+        )
+        .unwrap_err()
+        .into_details();
+        assert!(
+            matches!(object_ref_without_fields, Details::GetNameField),
+            "Expected GetNameField, got {object_ref_without_fields:?}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_508_canonical_form_with_overridden_type_names() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{
+                "type": "record",
+                "name": "Outer",
+                "fields": [
+                    {
+                        "name": "first",
+                        "type": {
+                            "type": "record",
+                            "name": "fixed",
+                            "fields": [{"name": "foo", "type": "string"}]
+                        }
+                    },
+                    {
+                        "name": "fixed",
+                        "type": "fixed",
+                        "size": 12
+                    },
+                    {
+                        "name": "bar",
+                        "type": "fixed"
+                    },
+                    {
+                        "name": "nested",
+                        "type": {
+                            "type": "record",
+                            "name": "bar",
+                            "fields": [{"name": "x", "type": "int"}]
+                        }
+                    }
+                ]
+            }"#,
+        )?;
+
+        assert_eq!(
+            schema.canonical_form(),
+            r#"{"name":"Outer","type":"record","fields":[{"name":"first","type":{"name":"fixed","type":"record","fields":[{"name":"foo","type":"string"}]}},{"name":"fixed","type":"fixed"},{"name":"bar","type":"fixed"},{"name":"nested","type":{"name":"bar","type":"record","fields":[{"name":"x","type":"int"}]}}]}"#
+        );
+
         Ok(())
     }
 
