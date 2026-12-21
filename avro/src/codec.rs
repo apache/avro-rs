@@ -31,10 +31,10 @@ impl DeflateSettings {
         DeflateSettings { compression_level }
     }
 
-    /// Get the compression level as a `u8`, note that this means the [`miniz_oxide::deflate::CompressionLevel::DefaultCompression`] variant
-    /// will appear as `255`, this is normalized by the [`miniz_oxide`] crate later.
+    /// Get the compression level as a `u8`. The [`miniz_oxide::deflate::CompressionLevel::DefaultCompression`]
+    /// variant becomes `6`, the value of [`miniz_oxide::deflate::CompressionLevel::DefaultLevel`].
     pub fn compression_level(&self) -> u8 {
-        self.compression_level as u8
+        u8::from(self.compression_level)
     }
 }
 
@@ -342,6 +342,14 @@ mod tests {
         compress_and_decompress(Codec::Deflate(DeflateSettings::new(
             CompressionLevel::BestCompression,
         )))
+    }
+
+    #[test]
+    fn deflate_default_settings_use_the_default_level() {
+        assert_eq!(
+            DeflateSettings::default().compression_level(),
+            CompressionLevel::DefaultLevel as u8
+        );
     }
 
     #[cfg(feature = "snappy")]
