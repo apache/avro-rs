@@ -80,35 +80,66 @@ impl From<Codec> for Value {
 }
 
 /// Compression state owned by an object container writer.
-pub(crate) struct CodecWriter {
-    codec: Codec,
+pub(crate) enum CodecWriter {
+    Null,
+    Deflate(DeflateSettings),
+    #[cfg(feature = "snappy")]
+    Snappy,
     #[cfg(feature = "zstandard")]
-    zstd_context: Option<zstd::zstd_safe::CCtx<'static>>,
+    Zstandard {
+        settings: zstandard::ZstandardSettings,
+        context: Option<zstd::zstd_safe::CCtx<'static>>,
+    },
+    #[cfg(feature = "bzip")]
+    Bzip2(bzip::Bzip2Settings),
+    #[cfg(feature = "xz")]
+    Xz(xz::XzSettings),
 }
 
 impl CodecWriter {
     pub(crate) fn new(codec: Codec) -> Self {
-        Self {
-            codec,
+        match codec {
+            Codec::Null => Self::Null,
+            Codec::Deflate(settings) => Self::Deflate(settings),
+            #[cfg(feature = "snappy")]
+            Codec::Snappy => Self::Snappy,
             #[cfg(feature = "zstandard")]
-            zstd_context: None,
+            Codec::Zstandard(settings) => Self::Zstandard {
+                settings,
+                context: None,
+            },
+            #[cfg(feature = "bzip")]
+            Codec::Bzip2(settings) => Self::Bzip2(settings),
+            #[cfg(feature = "xz")]
+            Codec::Xz(settings) => Self::Xz(settings),
         }
     }
 
     pub(crate) fn codec(&self) -> Codec {
-        self.codec
+        match self {
+            Self::Null => Codec::Null,
+            Self::Deflate(settings) => Codec::Deflate(*settings),
+            #[cfg(feature = "snappy")]
+            Self::Snappy => Codec::Snappy,
+            #[cfg(feature = "zstandard")]
+            Self::Zstandard { settings, .. } => Codec::Zstandard(*settings),
+            #[cfg(feature = "bzip")]
+            Self::Bzip2(settings) => Codec::Bzip2(*settings),
+            #[cfg(feature = "xz")]
+            Self::Xz(settings) => Codec::Xz(*settings),
+        }
     }
 
     pub(crate) fn compress(&mut self, stream: &mut Vec<u8>) -> AvroResult<()> {
-        match self.codec {
-            Codec::Null => (),
-            Codec::Deflate(settings) => {
+        match self {
+            Self::Null => (),
+            Self::Deflate(settings) => {
                 let compressed =
                     miniz_oxide::deflate::compress_to_vec(stream, settings.compression_level());
                 *stream = compressed;
             }
             #[cfg(feature = "snappy")]
-            Codec::Snappy => {
+            Self::Snappy => {
                 let mut encoded: Vec<u8> = vec![0; snap::raw::max_compress_len(stream.len())];
                 let compressed_size = snap::raw::Encoder::new()
                     .compress(&stream[..], &mut encoded[..])
@@ -123,14 +154,14 @@ impl CodecWriter {
                 *stream = encoded;
             }
             #[cfg(feature = "zstandard")]
-            Codec::Zstandard(settings) => {
+            Self::Zstandard { settings, context } => {
                 use std::io::Write;
                 use zstd::zstd_safe::{CCtx, CParameter};
 
-                let context = if let Some(context) = &mut self.zstd_context {
+                let context = if let Some(context) = context {
                     context
                 } else {
-                    self.zstd_context.insert(CCtx::try_create().ok_or_else(|| {
+                    context.insert(CCtx::try_create().ok_or_else(|| {
                         Details::ZstdCompress(std::io::ErrorKind::OutOfMemory.into())
                     })?)
                 };
@@ -145,7 +176,7 @@ impl CodecWriter {
                 *stream = encoder.finish().map_err(Details::ZstdCompress)?;
             }
             #[cfg(feature = "bzip")]
-            Codec::Bzip2(settings) => {
+            Self::Bzip2(settings) => {
                 use bzip2::read::BzEncoder;
                 use std::io::Read;
 
@@ -157,7 +188,7 @@ impl CodecWriter {
                 *stream = buffer;
             }
             #[cfg(feature = "xz")]
-            Codec::Xz(settings) => {
+            Self::Xz(settings) => {
                 use liblzma::read::XzEncoder;
                 use std::io::Read;
 
@@ -420,7 +451,7 @@ mod tests {
 
     #[cfg(feature = "zstandard")]
     #[test]
-    fn zstd_writer_frames_match_codec() -> TestResult {
+    fn avro_rs_784_zstd_writer_frames_match_codec() -> TestResult {
         for level in [0, 9] {
             let codec = Codec::Zstandard(zstandard::ZstandardSettings::new(level));
             let mut writer = CodecWriter::new(codec);
