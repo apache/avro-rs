@@ -144,7 +144,10 @@ impl<'r, R: Read> Block<'r, R> {
 
     /// Try to read a data block, also performing schema resolution for the objects contained in
     /// the block. The objects are stored in an internal buffer to the `Reader`.
-    fn read_block_next(&mut self) -> AvroResult<()> {
+    ///
+    /// Returns `false` at the end of the input. A block may hold no objects, so `self` can still
+    /// be empty after `true`.
+    fn read_block_next(&mut self) -> AvroResult<bool> {
         assert!(self.is_empty(), "Expected self to be empty!");
         match util::read_usize(&mut self.reader).map_err(Error::into_details) {
             Ok(block_len) => {
@@ -179,12 +182,12 @@ impl<'r, R: Read> Block<'r, R> {
                 if self.message_count > self.buf.len() {
                     util::safe_collection_len::<Value>(self.message_count)?;
                 }
-                Ok(())
+                Ok(true)
             }
             Err(Details::ReadVariableIntegerBytes(io_err)) => {
                 if let ErrorKind::UnexpectedEof = io_err.kind() {
                     // to not return any error in case we only finished to read cleanly from the stream
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(Details::ReadVariableIntegerBytes(io_err).into())
                 }
@@ -202,9 +205,8 @@ impl<'r, R: Read> Block<'r, R> {
     }
 
     pub(super) fn read_next(&mut self, read_schema: Option<&Schema>) -> AvroResult<Option<Value>> {
-        if self.is_empty() {
-            self.read_block_next()?;
-            if self.is_empty() {
+        while self.is_empty() {
+            if !self.read_block_next()? {
                 return Ok(None);
             }
         }
@@ -237,9 +239,8 @@ impl<'r, R: Read> Block<'r, R> {
         &mut self,
         reader_schema: Option<&Schema>,
     ) -> AvroResult<Option<T>> {
-        if self.is_empty() {
-            self.read_block_next()?;
-            if self.is_empty() {
+        while self.is_empty() {
+            if !self.read_block_next()? {
                 return Ok(None);
             }
         }
