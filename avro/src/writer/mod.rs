@@ -1318,4 +1318,34 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[cfg(feature = "zstandard")]
+    fn avro_rs_784_zstandard_writer_multiple_blocks_and_reset() -> TestResult {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Writer<'static, Vec<u8>>>();
+
+        let schema = Schema::Bytes;
+        let values = vec![Value::Bytes(vec![1; 200]), Value::Bytes(vec![2; 500])];
+        let mut writer = Writer::builder()
+            .schema(&schema)
+            .writer(Vec::new())
+            .codec(Codec::Zstandard(crate::ZstandardSettings::new(9)))
+            .block_size(128)
+            .build()?;
+        for value in &values {
+            writer.append_value_ref(value)?;
+        }
+        writer.flush()?;
+        let decoded = Reader::new(writer.get_ref().as_slice())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(decoded, values);
+
+        writer.reset();
+        let value = Value::Bytes(vec![3; 50]);
+        writer.append_value_ref(&value)?;
+        let output = writer.into_inner()?;
+        let decoded = Reader::new(output.as_slice())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(decoded, vec![value]);
+        Ok(())
+    }
 }
