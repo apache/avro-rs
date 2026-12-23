@@ -21,6 +21,7 @@ use crate::util::Quirks;
 use crate::util::zig_i64;
 use crate::{
     AvroResult, Codec, Error,
+    codec::CodecWriter,
     encode::{encode, encode_internal},
     error::Details,
     schema::{ResolvedSchema, Schema},
@@ -46,7 +47,7 @@ pub struct Writer<'a, W: Write> {
     schema: &'a Schema,
     writer: W,
     resolved_schema: ResolvedSchema<'a>,
-    codec: Codec,
+    compressor: CodecWriter,
     block_size: usize,
     buffer: Vec<u8>,
     num_values: usize,
@@ -105,7 +106,7 @@ impl<'a, W: Write> Writer<'a, W> {
             schema,
             writer,
             resolved_schema,
-            codec,
+            compressor: CodecWriter::new(codec),
             block_size,
             buffer: Vec::with_capacity(block_size),
             num_values: 0,
@@ -415,7 +416,7 @@ impl<'a, W: Write> Writer<'a, W> {
             return Ok(num_bytes);
         }
 
-        self.codec.compress(&mut self.buffer)?;
+        self.compressor.compress(&mut self.buffer)?;
 
         let num_values = self.num_values;
         let stream_len = self.buffer.len();
@@ -457,6 +458,7 @@ impl<'a, W: Write> Writer<'a, W> {
         // Extract every member that is not Copy and therefore should be dropped
         let _buffer = std::mem::take(&mut this.buffer);
         let _user_metadata = std::mem::take(&mut this.user_metadata);
+        let _compressor = std::mem::replace(&mut this.compressor, CodecWriter::new(Codec::Null));
         // SAFETY: resolved schema is not accessed after this and won't be dropped because of ManuallyDrop
         unsafe { std::ptr::drop_in_place(&mut this.resolved_schema) };
 
@@ -523,10 +525,11 @@ impl<'a, W: Write> Writer<'a, W> {
 
         let mut metadata = HashMap::with_capacity(2);
         metadata.insert("avro.schema", Value::Bytes(schema_bytes));
-        if self.codec != Codec::Null {
-            metadata.insert("avro.codec", self.codec.into());
+        let codec = self.compressor.codec();
+        if codec != Codec::Null {
+            metadata.insert("avro.codec", codec.into());
         }
-        match self.codec {
+        match codec {
             #[cfg(feature = "bzip")]
             Codec::Bzip2(settings) => {
                 metadata.insert(
@@ -1313,6 +1316,36 @@ mod tests {
             "Sync markers should be different"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "zstandard")]
+    fn avro_rs_784_zstandard_writer_multiple_blocks_and_reset() -> TestResult {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Writer<'static, Vec<u8>>>();
+
+        let schema = Schema::Bytes;
+        let values = vec![Value::Bytes(vec![1; 200]), Value::Bytes(vec![2; 500])];
+        let mut writer = Writer::builder()
+            .schema(&schema)
+            .writer(Vec::new())
+            .codec(Codec::Zstandard(crate::ZstandardSettings::new(9)))
+            .block_size(128)
+            .build()?;
+        for value in &values {
+            writer.append_value_ref(value)?;
+        }
+        writer.flush()?;
+        let decoded = Reader::new(writer.get_ref().as_slice())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(decoded, values);
+
+        writer.reset();
+        let value = Value::Bytes(vec![3; 50]);
+        writer.append_value_ref(&value)?;
+        let output = writer.into_inner()?;
+        let decoded = Reader::new(output.as_slice())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(decoded, vec![value]);
         Ok(())
     }
 }
