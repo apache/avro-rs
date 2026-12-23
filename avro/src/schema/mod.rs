@@ -5439,7 +5439,7 @@ mod tests {
     }
 
     #[test]
-    fn avro_rs_508_allow_overriding_type_names() -> TestResult {
+    fn avro_rs_781_allow_overriding_type_names_in_parse_list() -> TestResult {
         for type_name in ["record", "enum", "array", "map", "fixed", "union"] {
             let def = format!(
                 r#"{{
@@ -5489,6 +5489,28 @@ mod tests {
                     &schemas[consumer_idx],
                 ])?;
             }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_781_allow_overriding_type_names_in_parse_str_with_list() -> TestResult {
+        for type_name in ["record", "enum", "array", "map", "fixed", "union"] {
+            let def = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "{type_name}",
+                    "fields": [{{"name": "foo", "type": "string"}}]
+                }}"#
+            );
+            let consumer = format!(
+                r#"{{
+                    "type": "record",
+                    "name": "Spam",
+                    "fields": [{{"name": "bar", "type": "{type_name}"}}]
+                }}"#
+            );
 
             let (root_ref, schemata) =
                 Schema::parse_str_with_list(&format!(r#""{type_name}""#), [&consumer, &def])?;
@@ -5499,7 +5521,14 @@ mod tests {
                 }
             );
             assert_eq!(schemata.len(), 2);
+        }
 
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_781_allow_overriding_type_names_with_namespace() -> TestResult {
+        for type_name in ["record", "enum", "array", "map", "fixed", "union"] {
             let ns_def = format!(
                 r#"{{
                     "type": "record",
@@ -5531,6 +5560,11 @@ mod tests {
             }
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_781_allow_overriding_type_names_mutual_recursion() -> TestResult {
         let mutual = Schema::parse_list([
             r#"{
                 "type": "record",
@@ -5568,6 +5602,11 @@ mod tests {
             r#"{"name":"fixed","type":"record","fields":[{"name":"other","type":{"name":"enum","type":"record","fields":[{"name":"other","type":"fixed"}]}}]}"#
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_781_allow_overriding_type_names_in_parse_str() -> TestResult {
         let flattened_with_def = Schema::parse_str(
             r#"{
                 "type": "record",
@@ -5602,7 +5641,7 @@ mod tests {
     }
 
     #[test]
-    fn avro_rs_508_undefined_complex_type_names_return_error() -> TestResult {
+    fn avro_rs_781_undefined_complex_type_names_return_error() -> TestResult {
         for type_name in ["record", "enum", "fixed", "array", "map"] {
             let schema_str = format!(
                 r#"{{
@@ -5653,7 +5692,7 @@ mod tests {
     }
 
     #[test]
-    fn avro_rs_508_canonical_form_with_overridden_type_names() -> TestResult {
+    fn avro_rs_781_canonical_form_with_overridden_type_names() -> TestResult {
         let schema = Schema::parse_str(
             r#"{
                 "type": "record",
