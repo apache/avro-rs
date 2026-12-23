@@ -165,26 +165,21 @@ impl Parser {
             return Ok(resolving_schema.clone());
         }
 
-        // For good error reporting we add this check
-        match fully_qualified_name.name() {
-            "record" | "enum" | "fixed" => {
-                return Err(
-                    Details::InvalidSchemaRecord(fully_qualified_name.name().to_string()).into(),
-                );
-            }
-            _ => (),
-        }
-
         let value = self
             .input_schemas
             .remove(&fully_qualified_name)
             // TODO make a better descriptive error message here that conveys that a named schema cannot be found
-            .ok_or_else(|| {
-                let full_name = fully_qualified_name.fullname(None);
-                if full_name == "bool" {
-                    Details::ParsePrimitiveSimilar(full_name, "boolean")
-                } else {
-                    Details::ParsePrimitive(full_name)
+            .ok_or_else(|| match name {
+                "record" | "enum" | "fixed" | "array" | "map" => {
+                    Details::InvalidSchemaRecord(name.to_string())
+                }
+                _ => {
+                    let full_name = fully_qualified_name.fullname(None);
+                    if full_name == "bool" {
+                        Details::ParsePrimitiveSimilar(full_name, "boolean")
+                    } else {
+                        Details::ParsePrimitive(full_name)
+                    }
                 }
             })?;
 
@@ -514,42 +509,12 @@ impl Parser {
         }
     }
 
-    /// Returns already parsed schema or a schema that is currently being resolved.
-    fn get_already_seen_schema(
-        &self,
-        complex: &Map<String, Value>,
-        enclosing_namespace: NamespaceRef,
-    ) -> Option<&Schema> {
-        match complex.get("type") {
-            Some(Value::String(typ)) => {
-                // A `type` that is not a valid Avro name cannot match any
-                // already-seen schema, so treat it as "not seen" rather than
-                // panicking. The real validation error is surfaced later by
-                // the parse path that calls `Name::parse`.
-                let name =
-                    Name::new_with_enclosing_namespace(typ.as_str(), enclosing_namespace).ok()?;
-                self.resolving_schemas
-                    .get(&name)
-                    .or_else(|| self.parsed_schemas.get(&name))
-            }
-            _ => None,
-        }
-    }
-
     /// Parse a `serde_json::Value` representing an Avro record type into a `Schema`.
     fn parse_record(
         &mut self,
         mut complex: Map<String, Value>,
         enclosing_namespace: NamespaceRef,
     ) -> AvroResult<Schema> {
-        let fields_opt = complex.remove("fields");
-
-        if fields_opt.is_none()
-            && let Some(seen) = self.get_already_seen_schema(&complex, enclosing_namespace)
-        {
-            return Ok(seen.clone());
-        }
-
         let fully_qualified_name = Name::parse(&mut complex, enclosing_namespace)?;
         let aliases =
             self.fix_aliases_namespace(complex.aliases()?, fully_qualified_name.namespace())?;
@@ -558,7 +523,7 @@ impl Parser {
 
         debug!("Going to parse record schema: {fully_qualified_name:?}");
 
-        let fields = match fields_opt {
+        let fields = match complex.remove("fields") {
             Some(Value::Array(array)) => array
                 .into_iter()
                 .map(|v| match v {
@@ -597,19 +562,11 @@ impl Parser {
         mut complex: Map<String, Value>,
         enclosing_namespace: NamespaceRef,
     ) -> AvroResult<Schema> {
-        let symbols_opt = complex.remove("symbols");
-
-        if symbols_opt.is_none()
-            && let Some(seen) = self.get_already_seen_schema(&complex, enclosing_namespace)
-        {
-            return Ok(seen.clone());
-        }
-
         let fully_qualified_name = Name::parse(&mut complex, enclosing_namespace)?;
         let aliases =
             self.fix_aliases_namespace(complex.aliases()?, fully_qualified_name.namespace())?;
 
-        let symbols = match symbols_opt {
+        let symbols = match complex.remove("symbols") {
             Some(Value::Array(array)) => array
                 .into_iter()
                 .map(|v| match v {
@@ -727,16 +684,9 @@ impl Parser {
         mut complex: Map<String, Value>,
         enclosing_namespace: NamespaceRef,
     ) -> AvroResult<Schema> {
-        let size_opt = complex.remove("size");
-        if size_opt.is_none()
-            && let Some(seen) = self.get_already_seen_schema(&complex, enclosing_namespace)
-        {
-            return Ok(seen.clone());
-        }
-
         let doc = complex.string("doc")?;
 
-        let size = match size_opt {
+        let size = match complex.remove("size") {
             Some(Value::Number(size)) => size
                 .as_u64()
                 .ok_or(Details::GetFixedSizeFieldPositive(Value::Number(size))),
