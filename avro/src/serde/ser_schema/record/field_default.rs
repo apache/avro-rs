@@ -80,10 +80,12 @@ impl<'v, 's> SchemaAwareRecordFieldDefault<'v, 's> {
                 | Schema::LocalTimestampNanos,
             ) if n.is_i64() => true,
             (Value::Number(n), Schema::Float | Schema::Double) if n.as_f64().is_some() => true,
+            (Value::String(s), Schema::Fixed(fixed)) => {
+                s.chars().count() == fixed.size && s.chars().all(|c| u8::try_from(c).is_ok())
+            }
             (
                 Value::String(s),
-                Schema::Fixed(fixed)
-                | Schema::Decimal(DecimalSchema {
+                Schema::Decimal(DecimalSchema {
                     inner: InnerDecimalSchema::Fixed(fixed),
                     ..
                 })
@@ -147,6 +149,15 @@ impl<'v, 's> Serialize for SchemaAwareRecordFieldDefault<'v, 's> {
             }
             (Value::Number(n), Schema::Double) if n.as_f64().is_some() => {
                 serializer.serialize_f64(n.as_f64().unwrap())
+            }
+            // Each code point in a fixed default represents one byte, not its UTF-8 encoding.
+            (Value::String(s), Schema::Fixed(_)) if !s.is_ascii() => {
+                let bytes = s
+                    .chars()
+                    .map(u8::try_from)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(S::Error::custom)?;
+                serializer.serialize_bytes(&bytes)
             }
             (
                 Value::String(s),
