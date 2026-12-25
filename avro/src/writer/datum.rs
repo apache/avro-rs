@@ -280,6 +280,46 @@ mod tests {
     }
 
     #[test]
+    fn write_fixed_default_as_single_byte_code_points() -> TestResult {
+        #[derive(Serialize)]
+        struct Row {}
+
+        let schema = Schema::parse_str(
+            r#"{"type":"record","name":"Row","fields":[
+                {"name":"token","type":{"type":"fixed","name":"Token","size":2},
+                 "default":"\u0000\u00ff"}
+            ]}"#,
+        )?;
+        let writer = GenericDatumWriter::builder(&schema).build()?;
+
+        assert_eq!(writer.write_ser_to_vec(&Row {})?, [0, 0xff]);
+        Ok(())
+    }
+
+    #[test]
+    fn write_union_default_using_first_matching_fixed_branch() -> TestResult {
+        #[derive(Serialize)]
+        struct Row {}
+
+        let schema = Schema::parse_str(
+            r#"{"type":"record","name":"Row","fields":[
+                {"name":"token","type":[{"type":"fixed","name":"Token","size":1},"string"],
+                 "default":"\u00ff"},
+                {"name":"text","type":[{"type":"fixed","name":"Byte","size":1},"string"],
+                 "default":"\u0100"}
+            ]}"#,
+        )?;
+        let writer = GenericDatumWriter::builder(&schema).build()?;
+
+        // Fixed branch 0 followed by string branch 1 with two UTF-8 bytes.
+        assert_eq!(
+            writer.write_ser_to_vec(&Row {})?,
+            [0, 0xff, 2, 4, 0xc4, 0x80]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_union_not_null() -> TestResult {
         let schema = Schema::parse_str(UNION_SCHEMA)?;
         let union = Value::Union(1, Box::new(Value::Long(3)));
