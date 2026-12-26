@@ -21,7 +21,7 @@ use crate::util::Quirks;
 use crate::util::zig_i64;
 use crate::{
     AvroResult, Codec, Error,
-    encode::{encode, encode_internal},
+    encode::{encode, encode_internal, write_bytes},
     error::Details,
     schema::{ResolvedSchema, Schema},
     serde::ser_schema::{Config, SchemaAwareSerializer},
@@ -430,10 +430,7 @@ impl<'a, W: Write> Writer<'a, W> {
                 .try_into()
                 .map_err(|e| Details::ConvertUsizeToI64(e, stream_len))?,
             &mut self.writer,
-        )? + self
-            .writer
-            .write(self.buffer.as_ref())
-            .map_err(Details::WriteBytes)?
+        )? + write_bytes(&mut self.writer, &self.buffer)?
             + self.append_marker()?;
 
         self.buffer.clear();
@@ -489,15 +486,14 @@ impl<'a, W: Write> Writer<'a, W> {
         // using .writer.write directly to avoid mutable borrow of self
         // with ref borrowing of self.marker
         self.writer
-            .write(&self.marker)
-            .map_err(|e| Details::WriteMarker(e).into())
+            .write_all(&self.marker)
+            .map_err(Details::WriteMarker)?;
+        Ok(self.marker.len())
     }
 
     /// Append pure bytes to the payload.
     fn append_bytes(&mut self, bytes: &[u8]) -> AvroResult<usize> {
-        self.writer
-            .write(bytes)
-            .map_err(|e| Details::WriteBytes(e).into())
+        write_bytes(&mut self.writer, bytes)
     }
 
     /// Adds custom metadata to the file.
