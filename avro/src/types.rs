@@ -35,6 +35,7 @@ use serde_json::{Number, Value as JsonValue};
 use std::fmt::Formatter;
 use std::{
     borrow::Borrow,
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::BuildHasher,
@@ -518,6 +519,17 @@ impl<'a> SchemaPath<'a> {
     }
 }
 
+/// How schema resolution treats the aliases of a reader's record fields.
+#[derive(Clone, Copy)]
+pub(crate) enum FieldAliases<'a> {
+    /// Only field names count. The flag is set if the value has a missing field under an alias.
+    Ignore(&'a Cell<bool>),
+    /// Aliases count. Used to see whether a union variant takes a value with them.
+    Probe,
+    /// Aliases count, and a union prefers the variant which matches without them.
+    Apply,
+}
+
 impl Value {
     /// Validate the value against the given [`Schema`].
     ///
@@ -968,7 +980,7 @@ impl Value {
         } else {
             ResolvedSchema::try_from(schemata)?
         };
-        self.resolve_internal(schema, rs.get_names(), None, None)
+        self.resolve_internal(schema, rs.get_names(), None, None, FieldAliases::Apply)
     }
 
     /// Resolve this value into a new schema using `names` to resolve any references.
@@ -994,7 +1006,7 @@ impl Value {
         schema: &Schema,
         names: &HashMap<Name, S>,
     ) -> AvroResult<Self> {
-        self.resolve_internal(schema, names, None, None)
+        self.resolve_internal(schema, names, None, None, FieldAliases::Apply)
     }
 
     pub(crate) fn resolve_internal<S: Borrow<Schema> + Debug>(
@@ -1003,8 +1015,16 @@ impl Value {
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
         field_default: Option<&JsonValue>,
+        aliases: FieldAliases,
     ) -> AvroResult<Self> {
-        self.resolve_internal_depth(schema, names, enclosing_namespace, field_default, 0)
+        self.resolve_internal_depth(
+            schema,
+            names,
+            enclosing_namespace,
+            field_default,
+            aliases,
+            0,
+        )
     }
 
     fn resolve_internal_depth<S: Borrow<Schema> + Debug>(
@@ -1013,6 +1033,7 @@ impl Value {
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
         field_default: Option<&JsonValue>,
+        aliases: FieldAliases,
         depth: usize,
     ) -> AvroResult<Self> {
         // Resolution recurses over both the value and the (possibly
@@ -1045,6 +1066,7 @@ impl Value {
                         names,
                         name.namespace(),
                         field_default,
+                        aliases,
                         depth,
                     )
                 } else {
@@ -1061,20 +1083,28 @@ impl Value {
             Schema::Bytes => self.resolve_bytes(),
             Schema::String => self.resolve_string(),
             Schema::Fixed(FixedSchema { size, .. }) => self.resolve_fixed(*size),
-            Schema::Union(inner) => {
-                self.resolve_union(inner, names, enclosing_namespace, field_default, depth)
-            }
+            Schema::Union(inner) => self.resolve_union(
+                inner,
+                names,
+                enclosing_namespace,
+                field_default,
+                aliases,
+                depth,
+            ),
             Schema::Enum(EnumSchema {
                 symbols, default, ..
             }) => self.resolve_enum(symbols, default.as_deref()),
             Schema::Array(inner) => {
-                self.resolve_array(&inner.items, names, enclosing_namespace, depth)
+                self.resolve_array(&inner.items, names, enclosing_namespace, aliases, depth)
             }
-            Schema::Map(inner) => self.resolve_map(&inner.types, names, enclosing_namespace, depth),
+            Schema::Map(inner) => {
+                self.resolve_map(&inner.types, names, enclosing_namespace, aliases, depth)
+            }
             Schema::Record(RecordSchema { fields, name, .. }) => self.resolve_record(
                 fields,
                 names,
                 name.namespace().or(enclosing_namespace),
+                aliases,
                 depth,
             ),
             Schema::Decimal(DecimalSchema {
@@ -1459,6 +1489,7 @@ impl Value {
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
         field_default: Option<&JsonValue>,
+        aliases: FieldAliases,
         depth: usize,
     ) -> Result<Self, Error> {
         let v = match self {
@@ -1467,12 +1498,33 @@ impl Value {
             // Reader is a union, but writer is not.
             v => v,
         };
-        let (i, inner) = schema
-            .find_schema_with_known_schemata(&v, Some(names), enclosing_namespace)
-            .ok_or_else(|| Details::FindUnionVariant {
-                schema: schema.clone(),
-                value: v.clone(),
-            })?;
+        let find = |aliases: FieldAliases| {
+            schema.find_variant(&v, Some(names), enclosing_namespace, aliases)
+        };
+        let found = if let FieldAliases::Apply = aliases {
+            // Keep the variant that matches without field aliases, if it also takes the value
+            // with them. The retry probes, so nested unions don't retry inside of it.
+            let passed_over = Cell::new(false);
+            let found = find(FieldAliases::Ignore(&passed_over));
+            let takes_value = |variant: &Schema| {
+                let namespace = variant.namespace().or(enclosing_namespace);
+                let value = v.clone();
+                value
+                    .resolve_internal(variant, names, namespace, None, FieldAliases::Probe)
+                    .is_ok()
+            };
+            if !passed_over.get() || found.is_some_and(|(_, variant)| takes_value(variant)) {
+                found
+            } else {
+                find(FieldAliases::Probe).or(found)
+            }
+        } else {
+            find(aliases)
+        };
+        let (i, inner) = found.ok_or_else(|| Details::FindUnionVariant {
+            schema: schema.clone(),
+            value: v.clone(),
+        })?;
 
         Ok(Value::Union(
             i as u32,
@@ -1481,6 +1533,7 @@ impl Value {
                 names,
                 enclosing_namespace,
                 field_default,
+                aliases,
                 depth,
             )?),
         ))
@@ -1491,6 +1544,7 @@ impl Value {
         schema: &Schema,
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
+        aliases: FieldAliases,
         depth: usize,
     ) -> Result<Self, Error> {
         match self {
@@ -1498,7 +1552,14 @@ impl Value {
                 items
                     .into_iter()
                     .map(|item| {
-                        item.resolve_internal_depth(schema, names, enclosing_namespace, None, depth)
+                        item.resolve_internal_depth(
+                            schema,
+                            names,
+                            enclosing_namespace,
+                            None,
+                            aliases,
+                            depth,
+                        )
                     })
                     .collect::<Result<_, _>>()?,
             )),
@@ -1515,6 +1576,7 @@ impl Value {
         schema: &Schema,
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
+        aliases: FieldAliases,
         depth: usize,
     ) -> Result<Self, Error> {
         match self {
@@ -1523,7 +1585,14 @@ impl Value {
                     .into_iter()
                     .map(|(key, value)| {
                         value
-                            .resolve_internal_depth(schema, names, enclosing_namespace, None, depth)
+                            .resolve_internal_depth(
+                                schema,
+                                names,
+                                enclosing_namespace,
+                                None,
+                                aliases,
+                                depth,
+                            )
                             .map(|value| (key, value))
                     })
                     .collect::<Result<_, _>>()?,
@@ -1541,6 +1610,7 @@ impl Value {
         fields: &[RecordField],
         names: &HashMap<Name, S>,
         enclosing_namespace: NamespaceRef,
+        aliases: FieldAliases,
         depth: usize,
     ) -> Result<Self, Error> {
         let mut items = match self {
@@ -1558,7 +1628,23 @@ impl Value {
         let new_fields = fields
             .iter()
             .map(|field| {
-                let value = match items.remove(&field.name) {
+                // The field may have been written under one of the aliases of the reader's field
+                let written = items.remove(&field.name).or_else(|| match aliases {
+                    FieldAliases::Ignore(passed_over) => {
+                        if field.aliases.iter().any(|alias| items.contains_key(alias)) {
+                            passed_over.set(true);
+                        }
+                        None
+                    }
+                    _ => field.aliases.iter().find_map(|alias| items.remove(alias)),
+                });
+                // Defaults are part of the reader's schema, so field aliases don't apply to them
+                let unused = Cell::new(false);
+                let aliases = match written {
+                    Some(_) => aliases,
+                    None => FieldAliases::Ignore(&unused),
+                };
+                let value = match written {
                     Some(value) => value,
                     None => match field.default {
                         Some(ref value) => match field.schema {
@@ -1583,6 +1669,7 @@ impl Value {
                                                     names,
                                                     enclosing_namespace,
                                                     field.default.as_ref(),
+                                                    aliases,
                                                     depth,
                                                 )?,
                                         ),
@@ -1602,6 +1689,7 @@ impl Value {
                         names,
                         enclosing_namespace,
                         field.default.as_ref(),
+                        aliases,
                         depth,
                     )
                     .map(|value| (field.name.clone(), value))
@@ -4161,6 +4249,118 @@ mod tests {
                 .is_err()
         );
 
+        Ok(())
+    }
+
+    /// Writes `value`, then reads it back with each of the two readers
+    fn avro_rs_801_assert_reads(
+        writer: &str,
+        reader: &str,
+        value: Value,
+        expected: &Value,
+    ) -> TestResult {
+        use crate::{Reader, Writer, reader::datum, writer::datum::GenericDatumWriter};
+        let (writer, reader) = (Schema::parse_str(writer)?, Schema::parse_str(reader)?);
+        let mut file = Writer::new(&writer, Vec::new())?;
+        file.append_value(value.clone())?;
+        let file = file.into_inner()?;
+        let mut from_file = Reader::builder(&file[..]).reader_schema(&reader).build()?;
+        assert_eq!(&from_file.next().unwrap()?, expected);
+        let datum = GenericDatumWriter::builder(&writer)
+            .build()?
+            .write_value_to_vec(value)?;
+        let datum_reader = datum::GenericDatumReader::builder(&writer).reader_schema(&reader);
+        assert_eq!(
+            &datum_reader.build()?.read_value(&mut &datum[..])?,
+            expected
+        );
+        Ok(())
+    }
+
+    fn avro_rs_801_record(name: &str, field: &str) -> String {
+        format!(r#"{{"type":"record","name":"{name}","fields":[{field}]}}"#)
+    }
+
+    fn avro_rs_801_value(field: &str) -> Value {
+        Value::Record(vec![(field.into(), Value::Int(7))])
+    }
+
+    #[test]
+    fn avro_rs_801_field_aliases_apply_when_reading() -> TestResult {
+        let record = avro_rs_801_record;
+        let old = record("A", r#"{"name":"old","type":"int"}"#);
+        let new = record("N", r#"{"name":"new","type":"int","aliases":["old"]}"#);
+        let value = avro_rs_801_value;
+        let second = |v: Value| Value::Union(1, Box::new(v));
+
+        // a renamed field takes the written value, also in a union
+        let with_default = record(
+            "N",
+            r#"{"name":"new","type":"int","aliases":["old"],"default":0}"#,
+        );
+        avro_rs_801_assert_reads(&old, &with_default, value("old"), &value("new"))?;
+        avro_rs_801_assert_reads(&old, &new, value("old"), &value("new"))?;
+        let reader = format!(r#"["null",{new}]"#);
+        avro_rs_801_assert_reads(&old, &reader, value("old"), &second(value("new")))?;
+
+        // a record and a map that matched before still do
+        let reader = format!("[{new},{old}]");
+        avro_rs_801_assert_reads(&old, &reader, value("old"), &second(value("old")))?;
+        let map = r#"{"type":"map","values":"int"}"#;
+        let seven = Value::Map([("old".to_string(), Value::Int(7))].into());
+        let reader = format!("[{new},{map}]");
+        avro_rs_801_assert_reads(map, &reader, seven.clone(), &second(seven))?;
+
+        // also if the alias is in a nested record
+        let outer = |name, inner: &str| record(name, &format!(r#"{{"name":"c","type":{inner}}}"#));
+        let reader = format!("[{},{}]", outer("X", &new), outer("Y", &old));
+        let nested = Value::Record(vec![("c".into(), value("old"))]);
+        let expected = second(nested.clone());
+        avro_rs_801_assert_reads(&outer("W", &old), &reader, nested, &expected)
+    }
+
+    #[test]
+    fn avro_rs_801_union_goes_on_if_a_variant_cannot_take_the_aliased_value() -> TestResult {
+        let record = avro_rs_801_record;
+        let old = record("M", r#"{"name":"old","type":"int"}"#);
+        let text = record(
+            "N",
+            r#"{"name":"new","type":"string","aliases":["old"],"default":"d"}"#,
+        );
+        let value = avro_rs_801_value("old");
+        let expected = Value::Union(1, Box::new(value.clone()));
+        avro_rs_801_assert_reads(&old, &format!("[{text},{old}]"), value, &expected)
+    }
+
+    #[test]
+    fn avro_rs_801_field_aliases_do_not_apply_when_writing() -> TestResult {
+        use crate::writer::datum::GenericDatumWriter;
+        let schema = avro_rs_801_record("N", r#"{"name":"new","type":"double","aliases":["old"]}"#);
+        let schema = Schema::parse_str(&format!(r#"["null",{schema}]"#))?;
+        let value = avro_rs_801_value("old");
+        assert!(value.validate(&schema).is_err());
+        let writer = GenericDatumWriter::builder(&schema).build()?;
+        assert!(writer.write_value_to_vec(value).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_801_field_aliases_do_not_apply_to_defaults() -> TestResult {
+        let outer = |inner: &str| {
+            let inner = avro_rs_801_record("N", inner);
+            avro_rs_801_record(
+                "O",
+                &format!(r#"{{"name":"f","type":{inner},"default":{{"old":1}}}}"#),
+            )
+        };
+        let reader = outer(r#"{"name":"new","type":"int","aliases":["old"],"default":0}"#);
+        let inner = Value::Record(vec![("new".into(), Value::Int(0))]);
+        let expected = Value::Record(vec![("f".into(), inner)]);
+        let writer = avro_rs_801_record("O", "");
+        avro_rs_801_assert_reads(&writer, &reader, Value::Record(vec![]), &expected)?;
+
+        let no_default = outer(r#"{"name":"new","type":"int","aliases":["old"]}"#);
+        assert!(Schema::parse_str(&no_default).is_err());
         Ok(())
     }
 }

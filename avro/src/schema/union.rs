@@ -17,6 +17,7 @@
 
 use std::{
     borrow::Borrow,
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     fmt::{Debug, Formatter},
 };
@@ -30,7 +31,7 @@ use crate::{
         DecimalSchema, FixedSchema, InnerDecimalSchema, Name, NamespaceRef, RecordSchema, Schema,
         SchemaKind, UuidSchema,
     },
-    types,
+    types::{self, FieldAliases},
 };
 
 /// A description of a Union schema
@@ -235,6 +236,20 @@ impl UnionSchema {
         known_schemata: Option<&HashMap<Name, S>>,
         enclosing_namespace: NamespaceRef,
     ) -> Option<(usize, &Schema)> {
+        let ignore = Cell::new(false);
+        let aliases = FieldAliases::Ignore(&ignore);
+        self.find_variant(value, known_schemata, enclosing_namespace, aliases)
+    }
+
+    /// Like [`find_schema_with_known_schemata`](Self::find_schema_with_known_schemata), but with
+    /// a choice of how field aliases are treated.
+    pub(crate) fn find_variant<S: Borrow<Schema> + Debug>(
+        &self,
+        value: &types::Value,
+        known_schemata: Option<&HashMap<Name, S>>,
+        enclosing_namespace: NamespaceRef,
+        aliases: FieldAliases,
+    ) -> Option<(usize, &Schema)> {
         let known_schemata_if_none = HashMap::new();
         let known_schemata = known_schemata.unwrap_or(&known_schemata_if_none);
         let ValueSchemaKind { unnamed, named } = Self::value_to_base_schemakind(value);
@@ -251,7 +266,7 @@ impl UnionSchema {
                     // TODO: Do this without the clone
                     value
                         .clone()
-                        .resolve_internal(schema, known_schemata, namespace, None)
+                        .resolve_internal(schema, known_schemata, namespace, None, aliases)
                         .ok()
                         .map(|_| (index, schema))
                 } else {
@@ -275,7 +290,7 @@ impl UnionSchema {
                     // TODO: Do this without the clone
                     value
                         .clone()
-                        .resolve_internal(schema, known_schemata, namespace, None)
+                        .resolve_internal(schema, known_schemata, namespace, None, aliases)
                         .is_ok()
                 })
         });
@@ -293,7 +308,7 @@ impl UnionSchema {
                     // TODO: Do this without the clone
                     value
                         .clone()
-                        .resolve_internal(schema, known_schemata, namespace, None)
+                        .resolve_internal(schema, known_schemata, namespace, None, aliases)
                         .is_ok()
                 })
             }

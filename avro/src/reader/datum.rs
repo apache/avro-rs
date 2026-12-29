@@ -25,7 +25,7 @@ use crate::{
     decode::{DecodeContext, decode_internal},
     schema::{ResolvedOwnedSchema, ResolvedSchema},
     serde::deser_schema::{Config, SchemaAwareDeserializer},
-    types::Value,
+    types::{FieldAliases, Value},
     util::is_human_readable,
 };
 
@@ -138,7 +138,8 @@ impl<'s> GenericDatumReader<'s> {
             &mut DecodeContext::new(),
         )?;
         if let Some((reader, resolved)) = &self.reader {
-            value.resolve_internal(reader, resolved.get_names(), None, None)
+            let aliases = FieldAliases::Apply;
+            value.resolve_internal(reader, resolved.get_names(), None, None, aliases)
         } else {
             Ok(value)
         }
