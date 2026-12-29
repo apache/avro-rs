@@ -54,7 +54,7 @@ fn record() -> Value {
 }
 
 #[test]
-fn avro_795_write_file_with_partial_writes() -> TestResult {
+fn avro_rs_795_write_file_with_partial_writes() -> TestResult {
     let schema = Schema::parse_str(SCHEMA)?;
     let mut writer = Writer::new(&schema, PartialWriter::default())?;
     writer.append_value(record())?;
@@ -67,7 +67,7 @@ fn avro_795_write_file_with_partial_writes() -> TestResult {
 }
 
 #[test]
-fn avro_795_write_datum_with_partial_writes() -> TestResult {
+fn avro_rs_795_write_datum_with_partial_writes() -> TestResult {
     let schema = Schema::parse_str(SCHEMA)?;
     let writer = GenericDatumWriter::builder(&schema).build()?;
     let mut expected = Vec::new();
