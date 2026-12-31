@@ -23,7 +23,8 @@ use serde::de::DeserializeOwned;
 use crate::{
     AvroResult, AvroSchema, Schema,
     decode::{DecodeContext, decode_internal},
-    schema::{ResolvedOwnedSchema, ResolvedSchema},
+    reader::aliases::rename_fields,
+    schema::{Names, ResolvedOwnedSchema, ResolvedSchema},
     serde::deser_schema::{Config, SchemaAwareDeserializer},
     types::Value,
     util::is_human_readable,
@@ -38,6 +39,8 @@ pub struct GenericDatumReader<'s> {
     writer: &'s Schema,
     resolved: ResolvedSchema<'s>,
     reader: Option<(&'s Schema, ResolvedSchema<'s>)>,
+    /// The writer's schema and its names with the field names of the reader's schema.
+    renamed: Option<(Schema, Names)>,
     human_readable: bool,
 }
 
@@ -78,11 +81,16 @@ impl<'s> GenericDatumReader<'s> {
         } else {
             None
         };
+        let renamed = reader.as_ref().and_then(|(reader, resolved)| {
+            let names = resolved_writer_schemata.get_names();
+            rename_fields(writer_schema, names, reader, resolved.get_names())
+        });
 
         Ok(Self {
             writer: writer_schema,
             resolved: resolved_writer_schemata,
             reader,
+            renamed,
             human_readable,
         })
     }
@@ -130,13 +138,17 @@ impl<'s, S: generic_datum_reader_builder::State> GenericDatumReaderBuilder<'s, S
 impl<'s> GenericDatumReader<'s> {
     /// Read a Avro datum from the reader.
     pub fn read_value<R: Read>(&self, reader: &mut R) -> AvroResult<Value> {
-        let value = decode_internal(
-            self.writer,
-            self.resolved.get_names(),
-            None,
-            reader,
-            &mut DecodeContext::new(),
-        )?;
+        let context = &mut DecodeContext::new();
+        let value = match &self.renamed {
+            Some((writer, names)) => decode_internal(writer, names, None, reader, context)?,
+            None => decode_internal(
+                self.writer,
+                self.resolved.get_names(),
+                None,
+                reader,
+                context,
+            )?,
+        };
         if let Some((reader, resolved)) = &self.reader {
             value.resolve_internal(reader, resolved.get_names(), None, None)
         } else {

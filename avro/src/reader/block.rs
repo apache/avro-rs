@@ -30,7 +30,8 @@ use crate::{
     AvroResult, Codec, Error,
     decode::{DecodeContext, decode, decode_internal},
     error::Details,
-    schema::{Names, Schema, resolve_names, resolve_names_with_schemata},
+    reader::aliases::{rename_fields, replace_definitions},
+    schema::{Names, ResolvedSchema, Schema, resolve_names, resolve_names_with_schemata},
     serde::deser_schema::{Config, SchemaAwareDeserializer},
     types::Value,
     util,
@@ -201,7 +202,26 @@ impl<'r, R: Read> Block<'r, R> {
         self.len() == 0
     }
 
-    pub(super) fn read_next(&mut self, read_schema: Option<&Schema>) -> AvroResult<Option<Value>> {
+    /// The writer schema and its names with the field names of the reader schema.
+    pub(super) fn rename_fields(&self, read_schema: &Schema) -> Option<(Schema, Names)> {
+        // If this fails, reading a value returns the error
+        let resolved = ResolvedSchema::new(read_schema).ok()?;
+        let (schema, mut names) = rename_fields(
+            &self.writer_schema,
+            &self.names_refs,
+            read_schema,
+            resolved.get_names(),
+        )?;
+        // The names can have the definitions of the reader schema, which can have other fields
+        replace_definitions(&schema, &mut names);
+        Some((schema, names))
+    }
+
+    pub(super) fn read_next(
+        &mut self,
+        read_schema: Option<&Schema>,
+        renamed: Option<&(Schema, Names)>,
+    ) -> AvroResult<Option<Value>> {
         if self.is_empty() {
             self.read_block_next()?;
             if self.is_empty() {
@@ -212,9 +232,13 @@ impl<'r, R: Read> Block<'r, R> {
         let mut block_bytes = &self.buf[self.buf_idx..];
         let b_original = block_bytes.len();
 
+        let (writer_schema, names) = match renamed {
+            Some((schema, names)) => (schema, names),
+            None => (&self.writer_schema, &self.names_refs),
+        };
         let item = decode_internal(
-            &self.writer_schema,
-            &self.names_refs,
+            writer_schema,
+            names,
             None,
             &mut block_bytes,
             &mut DecodeContext::new(),
