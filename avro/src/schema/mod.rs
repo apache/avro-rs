@@ -1361,6 +1361,42 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn avro_rs_800_parse_list_resolves_nested_names_in_input_order() -> TestResult {
+        let definition = r#"{
+            "type": "record",
+            "name": "Container",
+            "fields": [
+                {"name": "user", "type": {"type": "record", "name": "User", "fields": []}}
+            ]
+        }"#;
+        let reference = r#"{
+            "type": "record",
+            "name": "Account",
+            "fields": [{"name": "owner", "type": "User"}]
+        }"#;
+
+        let schemas = Schema::parse_list([definition, reference])?;
+        assert_eq!(schemas[1].name().unwrap().name(), "Account");
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_800_parse_list_skips_root_parsed_by_reference() -> TestResult {
+        let account = r#"{
+            "type": "record",
+            "name": "Account",
+            "fields": [{"name": "owner", "type": "User"}]
+        }"#;
+        let user = r#"{"type": "record", "name": "User", "fields": []}"#;
+
+        let schemas = Schema::parse_list([account, user])?;
+        assert_eq!(schemas.len(), 2);
+        assert_eq!(schemas[0].name().unwrap().name(), "Account");
+        assert_eq!(schemas[1], Schema::parse_str(user)?);
+        Ok(())
+    }
+
     // AVRO-3248
     #[test]
     fn test_union_of_records() -> TestResult {

@@ -36,26 +36,6 @@ use apache_avro_test_helper::{
 use serde::{Deserialize, Serialize};
 
 #[test]
-fn parse_list_resolves_nested_names_in_input_order() -> TestResult {
-    let definition = r#"{
-        "type": "record",
-        "name": "Container",
-        "fields": [
-            {"name": "user", "type": {"type": "record", "name": "User", "fields": []}}
-        ]
-    }"#;
-    let reference = r#"{
-        "type": "record",
-        "name": "Account",
-        "fields": [{"name": "owner", "type": "User"}]
-    }"#;
-
-    let schemas = Schema::parse_list([definition, reference])?;
-    assert_eq!(schemas[1].name().unwrap().name(), "Account");
-    Ok(())
-}
-
-#[test]
 fn test_correct_recursive_extraction() -> TestResult {
     let raw_outer_schema = r#"{
         "type": "record",
