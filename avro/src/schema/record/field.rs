@@ -18,14 +18,13 @@
 use crate::AvroResult;
 use crate::error::Details;
 use crate::schema::{Documentation, Name, Names, Parser, Schema, SchemaKind};
-use crate::types::{self, FieldAliases};
+use crate::types;
 use crate::util::MapHelper;
 use crate::validator::validate_record_field_name;
 use log::warn;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
@@ -136,11 +135,9 @@ impl RecordField {
             if let Schema::Union(union_schema) = field_schema {
                 let schemas = &union_schema.schemas;
                 let resolved = schemas.iter().any(|schema| {
-                    let ignore = Cell::new(false);
-                    let aliases = FieldAliases::Ignore(&ignore);
                     avro_value
                         .to_owned()
-                        .resolve_internal(schema, names, schema.namespace(), None, aliases)
+                        .resolve_internal(schema, names, schema.namespace(), None)
                         .is_ok()
                 });
 
@@ -156,10 +153,8 @@ impl RecordField {
                     };
                 }
             } else {
-                let ignore = Cell::new(false);
-                let aliases = FieldAliases::Ignore(&ignore);
                 let resolved = avro_value
-                    .resolve_internal(field_schema, names, field_schema.namespace(), None, aliases)
+                    .resolve_internal(field_schema, names, field_schema.namespace(), None)
                     .is_ok();
 
                 if !resolved {
