@@ -475,6 +475,26 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn test_round_trip_decimal_fixed_length_zero() -> TestResult {
+        use crate::reader::datum::GenericDatumReader;
+        use crate::writer::datum::GenericDatumWriter;
+
+        let schema = Schema::parse_str(
+            r#"{"type":"fixed","logicalType":"decimal","size":0,"name":"account","precision":1}"#,
+        )?;
+        let writer = GenericDatumWriter::builder(&schema).build()?;
+        let encoded = writer.write_value_to_vec(Value::Fixed(0, Vec::new()))?;
+        assert!(encoded.is_empty());
+
+        let reader = GenericDatumReader::builder(&schema).build()?;
+        assert_eq!(
+            reader.read_value(&mut &encoded[..])?,
+            Value::Fixed(0, Vec::new())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_decode_array_without_size() -> TestResult {
         let mut input: &[u8] = &[6, 2, 4, 6, 0];
         let result = decode(&Schema::array(Schema::Int).build(), &mut input);

@@ -301,6 +301,12 @@ impl Parser {
                         parse_as_native_complex(complex.clone(), self, enclosing_namespace)?,
                         &[SchemaKind::Fixed, SchemaKind::Bytes],
                         |inner| -> AvroResult<Schema> {
+                            if let Schema::Fixed(FixedSchema { size: 0, .. }) = inner {
+                                warn!(
+                                    "Ignoring invalid decimal logical type for a Fixed schema of size 0"
+                                );
+                                return Ok(inner);
+                            }
                             match self.parse_precision_and_scale(&complex) {
                                 Ok((precision, scale)) => Ok(Schema::Decimal(DecimalSchema {
                                     precision,
