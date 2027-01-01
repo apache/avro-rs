@@ -17,6 +17,7 @@
 
 //! Logic handling reading from Avro format at user level.
 
+mod aliases;
 mod block;
 pub mod datum;
 pub mod single_object;
@@ -28,7 +29,12 @@ use bon::bon;
 use serde::de::DeserializeOwned;
 
 use crate::util::Quirks;
-use crate::{AvroResult, schema::Schema, types::Value, util::is_human_readable};
+use crate::{
+    AvroResult,
+    schema::{Names, Schema},
+    types::Value,
+    util::is_human_readable,
+};
 
 /// Main interface for reading Avro formatted values.
 ///
@@ -48,6 +54,8 @@ use crate::{AvroResult, schema::Schema, types::Value, util::is_human_readable};
 pub struct Reader<'a, R> {
     block: Block<'a, R>,
     reader_schema: Option<&'a Schema>,
+    /// The writer schema and its names with the field names of the reader schema.
+    renamed: Option<(Schema, Names)>,
     errored: bool,
     should_resolve_schema: bool,
 }
@@ -88,12 +96,18 @@ impl<'a, R: Read> Reader<'a, R> {
         let mut reader = Reader {
             block,
             reader_schema,
+            renamed: None,
             errored: false,
             should_resolve_schema: false,
         };
         // Check if the reader and writer schemas disagree.
         reader.should_resolve_schema =
             reader_schema.is_some_and(|reader_schema| reader.writer_schema() != reader_schema);
+        if reader.should_resolve_schema
+            && let Some(reader_schema) = reader_schema
+        {
+            reader.renamed = reader.block.rename_fields(reader_schema);
+        }
         Ok(reader)
     }
 
@@ -131,7 +145,7 @@ impl<'a, R: Read> Reader<'a, R> {
             None
         };
 
-        self.block.read_next(read_schema)
+        self.block.read_next(read_schema, self.renamed.as_ref())
     }
 
     fn read_next_deser<T: DeserializeOwned>(&mut self) -> AvroResult<Option<T>> {
