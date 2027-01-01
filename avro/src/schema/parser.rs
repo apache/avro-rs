@@ -88,17 +88,12 @@ impl Parser {
 
     /// Convert the input schemas to `parsed_schemas`.
     pub(super) fn parse_input_schemas(&mut self) -> Result<(), Error> {
-        while !self.input_schemas.is_empty() {
-            let next_name = self
-                .input_schemas
-                .keys()
-                .next()
-                .expect("Input schemas unexpectedly empty")
-                .to_owned();
-            let (name, value) = self
-                .input_schemas
-                .remove_entry(&next_name)
-                .expect("Key unexpectedly missing");
+        for index in 0..self.input_order.len() {
+            // A reference from an earlier schema may have already parsed this root.
+            let Some((name, value)) = self.input_schemas.remove_entry(&self.input_order[index])
+            else {
+                continue;
+            };
             let full_name = self.get_schema_type_name(name, &value)?;
             let parsed = self.parse(value, None)?;
             self.parsed_schemas.insert(full_name, parsed);
