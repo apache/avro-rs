@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::Error;
 use crate::encode::encode_internal;
-use crate::serde::ser_schema::{Config, SchemaAwareSerializer};
+use crate::serde::ser_schema::{Binary, Config, SchemaAwareSerializer};
 use crate::types::{SchemaPath, ValuePath};
 use crate::util::is_human_readable;
 use crate::{
@@ -198,6 +198,7 @@ where
             names: self.resolved.get_names(),
             target_block_size: self.target_block_size,
             human_readable: self.human_readable,
+            encoding: PhantomData::<Binary>,
         };
 
         let bytes = data.serialize(SchemaAwareSerializer::new(

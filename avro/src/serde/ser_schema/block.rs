@@ -22,7 +22,7 @@ use serde::{
     ser::{SerializeMap, SerializeSeq},
 };
 
-use super::{Config, SchemaAwareSerializer};
+use super::{BlockKind, Config, Encoding, SchemaAwareSerializer};
 use crate::{
     Error, Schema,
     error::Details,
@@ -34,18 +34,19 @@ use crate::{
     private_interfaces,
     reason = "Direct and Buffered should not be used directly"
 )]
-pub enum BlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
-    Direct(DirectBlockSerializer<'s, 'w, W, S>),
-    Buffered(BufferedBlockSerializer<'s, 'w, W, S>),
+pub enum BlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
+    Direct(DirectBlockSerializer<'s, 'w, W, S, E>),
+    Buffered(BufferedBlockSerializer<'s, 'w, W, S, E>),
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> BlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BlockSerializer<'s, 'w, W, S, E> {
     pub fn array(
         writer: &'w mut W,
         schema: &'s ArraySchema,
-        config: Config<'s, S>,
+        config: Config<'s, S, E>,
         len: Option<usize>,
         bytes_written: Option<usize>,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let schema = if let Schema::Ref { name } = schema.items.as_ref() {
             config.get_schema(name)?
@@ -53,15 +54,24 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> BlockSerializer<'s, 'w, W, S> {
             &schema.items
         };
 
-        Self::new(writer, schema, config, len, bytes_written)
+        Self::new(
+            writer,
+            schema,
+            config,
+            BlockKind::Array,
+            len,
+            bytes_written,
+            variant,
+        )
     }
 
     pub fn map(
         writer: &'w mut W,
         schema: &'s MapSchema,
-        config: Config<'s, S>,
+        config: Config<'s, S, E>,
         len: Option<usize>,
         bytes_written: Option<usize>,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let schema = if let Schema::Ref { name } = schema.types.as_ref() {
             config.get_schema(name)?
@@ -69,26 +79,36 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> BlockSerializer<'s, 'w, W, S> {
             &schema.types
         };
 
-        Self::new(writer, schema, config, len, bytes_written)
+        Self::new(
+            writer,
+            schema,
+            config,
+            BlockKind::Map,
+            len,
+            bytes_written,
+            variant,
+        )
     }
 
     fn new(
         writer: &'w mut W,
         schema: &'s Schema,
-        config: Config<'s, S>,
+        config: Config<'s, S, E>,
+        kind: BlockKind,
         len: Option<usize>,
         bytes_written: Option<usize>,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
         let bytes_written = bytes_written.unwrap_or(0);
-        if let Some(len) = len
-            && config.target_block_size.is_none()
-        {
+        if !E::ENCODING_USES_BLOCKS || (len.is_some() && config.target_block_size.is_none()) {
             Ok(Self::Direct(DirectBlockSerializer::new(
                 writer,
                 schema,
                 config,
+                kind,
                 len,
                 bytes_written,
+                variant,
             )?))
         } else {
             let target_block_size = config.target_block_size.unwrap_or(1024);
@@ -98,12 +118,15 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> BlockSerializer<'s, 'w, W, S> {
                 config,
                 target_block_size,
                 bytes_written,
+                variant,
             )))
         }
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for BlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeSeq
+    for BlockSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
@@ -125,7 +148,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for BlockSerializer<'s, '
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for BlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
+    for BlockSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
@@ -157,47 +182,89 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for BlockSerializer<'s, '
     }
 }
 
-struct DirectBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
+struct DirectBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     writer: &'w mut W,
     schema: &'s Schema,
-    config: Config<'s, S>,
+    config: Config<'s, S, E>,
+    block: E::Block,
     bytes_written: usize,
+    variant: E::Variant,
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> DirectBlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> DirectBlockSerializer<'s, 'w, W, S, E> {
     pub fn new(
         writer: &'w mut W,
         schema: &'s Schema,
-        config: Config<'s, S>,
-        len: usize,
+        config: Config<'s, S, E>,
+        kind: BlockKind,
+        len: Option<usize>,
         mut bytes_written: usize,
+        variant: E::Variant,
     ) -> Result<Self, Error> {
-        if len != 0 {
-            // .end() always writes the zero block, so we only write the size for arrays
-            // that have at least one element
-            bytes_written += zig_i64(len as i64, &mut *writer)?;
-        }
+        let (written, block) = E::start_block(writer, kind, len)?;
+        bytes_written += written;
         Ok(Self {
             writer,
             schema,
             config,
+            block,
             bytes_written,
+            variant,
         })
     }
 
     fn end(self) -> Result<usize, Error> {
-        // Write the zero directly instead of through zig_i64 which does a lot of extra work
-        self.writer.write_all(&[0]).map_err(Details::WriteBytes)?;
-
-        Ok(self.bytes_written + 1)
+        let mut bytes_written = self.bytes_written + E::end_block(self.writer, self.block)?;
+        bytes_written += E::end_union_variant(self.writer, self.variant)?;
+        Ok(bytes_written)
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for DirectBlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeSeq
+    for DirectBlockSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
     fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        self.bytes_written += E::start_block_item(self.writer, &mut self.block)?;
+        self.bytes_written += value.serialize(SchemaAwareSerializer::new(
+            self.writer,
+            self.schema,
+            self.config,
+        )?)?;
+        Ok(())
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.end()
+    }
+}
+
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
+    for DirectBlockSerializer<'s, 'w, W, S, E>
+{
+    type Ok = usize;
+    type Error = Error;
+
+    fn serialize_key<T>(&mut self, key: &T) -> Result<(), Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        self.bytes_written += E::start_block_item(self.writer, &mut self.block)?;
+        self.bytes_written += key.serialize(SchemaAwareSerializer::new(
+            self.writer,
+            &Schema::String,
+            self.config,
+        )?)?;
+        self.bytes_written += E::end_map_key(self.writer)?;
+        Ok(())
+    }
+
+    fn serialize_value<T>(&mut self, value: &T) -> Result<(), Self::Error>
     where
         T: ?Sized + Serialize,
     {
@@ -214,52 +281,31 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for DirectBlockSerializer
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for DirectBlockSerializer<'s, 'w, W, S> {
-    type Ok = usize;
-    type Error = Error;
-
-    fn serialize_key<T>(&mut self, key: &T) -> Result<(), Self::Error>
-    where
-        T: ?Sized + Serialize,
-    {
-        self.bytes_written += key.serialize(SchemaAwareSerializer::new(
-            self.writer,
-            &Schema::String,
-            self.config,
-        )?)?;
-        Ok(())
-    }
-
-    fn serialize_value<T>(&mut self, value: &T) -> Result<(), Self::Error>
-    where
-        T: ?Sized + Serialize,
-    {
-        self.serialize_element(value)
-    }
-
-    fn end(self) -> Result<Self::Ok, Self::Error> {
-        self.end()
-    }
-}
-
-struct BufferedBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>> {
+/// Only used by encodings with [`ENCODING_USES_BLOCKS`](Encoding::ENCODING_USES_BLOCKS).
+struct BufferedBlockSerializer<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> {
     writer: &'w mut W,
     buffer: Vec<u8>,
     schema: &'s Schema,
-    config: Config<'s, S>,
+    config: Config<'s, S, E>,
     bytes_written: usize,
     items_in_buffer: i64,
     target_block_size: usize,
+    variant: E::Variant,
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> BufferedBlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> BufferedBlockSerializer<'s, 'w, W, S, E> {
     pub fn new(
         writer: &'w mut W,
         schema: &'s Schema,
-        config: Config<'s, S>,
+        config: Config<'s, S, E>,
         target_block_size: usize,
         bytes_written: usize,
+        variant: E::Variant,
     ) -> Self {
+        debug_assert!(
+            E::ENCODING_USES_BLOCKS,
+            "Only encodings with blocks buffer them"
+        );
         Self {
             writer,
             buffer: Vec::with_capacity(target_block_size),
@@ -268,6 +314,7 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> BufferedBlockSerializer<'s, 'w, W, S> 
             bytes_written,
             items_in_buffer: 0,
             target_block_size,
+            variant,
         }
     }
 
@@ -300,12 +347,15 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> BufferedBlockSerializer<'s, 'w, W, S> 
 
         // Write the zero directly instead of through zig_i64 which does a lot of extra work
         self.writer.write_all(&[0]).map_err(Details::WriteBytes)?;
-
-        Ok(self.bytes_written + 1)
+        let mut bytes_written = self.bytes_written + 1;
+        bytes_written += E::end_union_variant(self.writer, self.variant)?;
+        Ok(bytes_written)
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for BufferedBlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeSeq
+    for BufferedBlockSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 
@@ -331,7 +381,9 @@ impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeSeq for BufferedBlockSerializ
     }
 }
 
-impl<'s, 'w, W: Write, S: Borrow<Schema>> SerializeMap for BufferedBlockSerializer<'s, 'w, W, S> {
+impl<'s, 'w, W: Write, S: Borrow<Schema>, E: Encoding> SerializeMap
+    for BufferedBlockSerializer<'s, 'w, W, S, E>
+{
     type Ok = usize;
     type Error = Error;
 

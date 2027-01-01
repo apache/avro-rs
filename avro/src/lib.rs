@@ -64,6 +64,7 @@ mod encode;
 pub mod documentation;
 pub mod error;
 pub mod headers;
+pub mod json;
 pub mod rabin;
 pub mod reader;
 pub mod schema;

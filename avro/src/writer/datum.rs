@@ -17,7 +17,7 @@
 
 use bon::bon;
 use serde::Serialize;
-use std::io::Write;
+use std::{io::Write, marker::PhantomData};
 
 use crate::types::{SchemaPath, ValuePath};
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     encode::encode_internal,
     error::Details,
     schema::{NamesRef, ResolvedSchema},
-    serde::ser_schema::{Config, SchemaAwareSerializer},
+    serde::ser_schema::{Binary, Config, SchemaAwareSerializer},
     types::Value,
     util::is_human_readable,
 };
@@ -45,6 +45,18 @@ pub struct GenericDatumWriter<'s> {
 
 #[bon]
 impl<'s> GenericDatumWriter<'s> {
+    pub(crate) fn schema(&self) -> &'s Schema {
+        self.schema
+    }
+
+    pub(crate) fn human_readable(&self) -> bool {
+        self.human_readable
+    }
+
+    pub(crate) fn names(&self) -> &NamesRef<'s> {
+        self.resolved.get_names()
+    }
+
     /// Configure a new writer.
     #[builder]
     pub fn new(
@@ -157,6 +169,7 @@ impl GenericDatumWriter<'_> {
             names: self.resolved.get_names(),
             target_block_size: self.target_block_size,
             human_readable: self.human_readable,
+            encoding: PhantomData::<Binary>,
         };
         value.serialize(SchemaAwareSerializer::new(writer, self.schema, config)?)
     }
@@ -190,6 +203,7 @@ pub fn write_avro_datum_ref<T: Serialize, W: Write>(
         names,
         target_block_size: None,
         human_readable: is_human_readable(),
+        encoding: PhantomData::<Binary>,
     };
     data.serialize(SchemaAwareSerializer::new(writer, schema, config)?)
 }
