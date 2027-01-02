@@ -19,7 +19,7 @@
 use crate::schema::{InnerDecimalSchema, NamespaceRef, UuidSchema};
 use crate::{
     AvroResult, Error,
-    bigdecimal::{deserialize_big_decimal, serialize_big_decimal},
+    bigdecimal::{big_decimal_as_bytes, deserialize_big_decimal, serialize_big_decimal},
     decimal::Decimal,
     duration::Duration,
     error::Details,
@@ -1292,9 +1292,75 @@ impl Value {
         }
     }
 
+    /// Check that resolving this value to `resolved` didn't turn a logical type into a plain one.
+    pub(crate) fn keeps_logical_types(&self, resolved: &Value) -> bool {
+        match (self, resolved) {
+            (Value::Union(_, value), resolved) => value.keeps_logical_types(resolved),
+            (value, Value::Union(_, resolved)) => value.keeps_logical_types(resolved),
+            (Value::Array(items), Value::Array(resolved)) => items
+                .iter()
+                .zip(resolved)
+                .all(|(value, resolved)| value.keeps_logical_types(resolved)),
+            (Value::Map(items), Value::Map(resolved)) => items.iter().all(|(key, value)| {
+                resolved
+                    .get(key)
+                    .is_none_or(|resolved| value.keeps_logical_types(resolved))
+            }),
+            (Value::Map(items), Value::Record(resolved)) => resolved.iter().all(|(name, field)| {
+                items
+                    .get(name)
+                    .is_none_or(|value| value.keeps_logical_types(field))
+            }),
+            (Value::Record(fields), Value::Record(resolved)) => {
+                let fields: HashMap<_, _> = fields.iter().map(|(name, v)| (name, v)).collect();
+                resolved.iter().all(|(name, field)| {
+                    fields
+                        .get(name)
+                        .is_none_or(|value| value.keeps_logical_types(field))
+                })
+            }
+            (
+                Value::Date(_)
+                | Value::Decimal(_)
+                | Value::BigDecimal(_)
+                | Value::TimeMillis(_)
+                | Value::TimeMicros(_)
+                | Value::TimestampMillis(_)
+                | Value::TimestampMicros(_)
+                | Value::TimestampNanos(_)
+                | Value::LocalTimestampMillis(_)
+                | Value::LocalTimestampMicros(_)
+                | Value::LocalTimestampNanos(_)
+                | Value::Duration(_)
+                | Value::Uuid(_),
+                _,
+            ) => ValueKind::from(self) == ValueKind::from(resolved),
+            _ => true,
+        }
+    }
+
+    /// Turn a logical type that is stored as an `int` or a `long` into that plain number.
+    ///
+    /// Other values are returned unchanged.
+    fn into_plain_number(self) -> Self {
+        match self {
+            Value::Date(n) | Value::TimeMillis(n) => Value::Int(n),
+            Value::TimeMicros(n)
+            | Value::TimestampMillis(n)
+            | Value::TimestampMicros(n)
+            | Value::TimestampNanos(n)
+            | Value::LocalTimestampMillis(n)
+            | Value::LocalTimestampMicros(n)
+            | Value::LocalTimestampNanos(n) => Value::Long(n),
+            other => other,
+        }
+    }
+
     fn resolve_int(self) -> Result<Self, Error> {
         match self {
-            Value::Int(n) => Ok(Value::Int(n)),
+            // The logical types stored as a `long` are left out on purpose, a `long` can't be
+            // promoted to an `int`.
+            Value::Int(n) | Value::Date(n) | Value::TimeMillis(n) => Ok(Value::Int(n)),
             Value::Long(n) => {
                 let n = i32::try_from(n).map_err(|e| Details::ZagI32(e, n))?;
                 Ok(Value::Int(n))
@@ -1304,7 +1370,7 @@ impl Value {
     }
 
     fn resolve_long(self) -> Result<Self, Error> {
-        match self {
+        match self.into_plain_number() {
             Value::Int(n) => Ok(Value::Long(i64::from(n))),
             Value::Long(n) => Ok(Value::Long(n)),
             other => Err(Details::GetLong(other).into()),
@@ -1312,28 +1378,30 @@ impl Value {
     }
 
     fn resolve_float(self) -> Result<Self, Error> {
-        match self {
+        let value = self.into_plain_number();
+        match value {
             Value::Int(n) => Ok(Value::Float(n as f32)),
             Value::Long(n) => Ok(Value::Float(n as f32)),
             Value::Float(x) => Ok(Value::Float(x)),
             Value::Double(x) => Ok(Value::Float(x as f32)),
             Value::String(ref x) => match Self::parse_special_float(x) {
                 Some(f) => Ok(Value::Float(f)),
-                None => Err(Details::GetFloat(self).into()),
+                None => Err(Details::GetFloat(value).into()),
             },
             other => Err(Details::GetFloat(other).into()),
         }
     }
 
     fn resolve_double(self) -> Result<Self, Error> {
-        match self {
+        let value = self.into_plain_number();
+        match value {
             Value::Int(n) => Ok(Value::Double(f64::from(n))),
             Value::Long(n) => Ok(Value::Double(n as f64)),
             Value::Float(x) => Ok(Value::Double(f64::from(x))),
             Value::Double(x) => Ok(Value::Double(x)),
             Value::String(ref x) => match Self::parse_special_float(x) {
                 Some(f) => Ok(Value::Double(f64::from(f))),
-                None => Err(Details::GetDouble(self).into()),
+                None => Err(Details::GetDouble(value).into()),
             },
             other => Err(Details::GetDouble(other).into()),
         }
@@ -1354,6 +1422,9 @@ impl Value {
         match self {
             Value::Bytes(bytes) => Ok(Value::Bytes(bytes)),
             Value::String(s) => Ok(Value::Bytes(s.into_bytes())),
+            Value::Decimal(decimal) => Ok(Value::Bytes(decimal.to_vec()?)),
+            Value::BigDecimal(ref decimal) => Ok(Value::Bytes(big_decimal_as_bytes(decimal)?)),
+            Value::Uuid(uuid) => Ok(Value::Bytes(uuid.as_bytes().to_vec())),
             Value::Array(items) => Ok(Value::Bytes(
                 items
                     .into_iter()
@@ -1370,6 +1441,10 @@ impl Value {
             Value::Bytes(bytes) | Value::Fixed(_, bytes) => Ok(Value::String(
                 String::from_utf8(bytes).map_err(Details::ConvertToUtf8)?,
             )),
+            Value::Uuid(uuid) => Ok(Value::String(uuid.as_hyphenated().to_string())),
+            value @ (Value::Decimal(_) | Value::BigDecimal(_)) => {
+                value.resolve_bytes()?.resolve_string()
+            }
             other => Err(Details::GetString(other).into()),
         }
     }
@@ -1412,6 +1487,11 @@ impl Value {
                     Err(Details::CompareFixedSizes { size, n: s.len() }.into())
                 }
             }
+            Value::Decimal(decimal) => Value::Bytes(decimal.to_vec()?).resolve_fixed(size),
+            Value::Duration(duration) => {
+                Value::Fixed(12, <[u8; 12]>::from(duration).to_vec()).resolve_fixed(size)
+            }
+            Value::Uuid(uuid) => Value::Fixed(16, uuid.as_bytes().to_vec()).resolve_fixed(size),
             other => Err(Details::GetStringForFixed(other).into()),
         }
     }
@@ -2130,8 +2210,8 @@ mod tests {
             inner: InnerDecimalSchema::Bytes,
         }))?;
         assert_eq!(
-            value.resolve(&Schema::String).unwrap_err().to_string(),
-            "Expected Value::String, Value::Bytes or Value::Fixed, got: Decimal(Decimal { value: 4328719365, len: 5 })"
+            value.resolve(&Schema::Boolean).unwrap_err().to_string(),
+            "Expected Value::Boolean, got: Decimal(Decimal { value: 4328719365, len: 5 })"
         );
 
         Ok(())
@@ -2305,8 +2385,8 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(
-            value.resolve(&Schema::String).unwrap_err().to_string(),
-            "Expected Value::String, Value::Bytes or Value::Fixed, got: Decimal(Decimal { value: 4328719365, len: 5 })"
+            value.resolve(&Schema::Boolean).unwrap_err().to_string(),
+            "Expected Value::Boolean, got: Decimal(Decimal { value: 4328719365, len: 5 })"
         );
     }
 
@@ -2345,8 +2425,8 @@ mod tests {
         let value = Value::TimestampMillis(10);
         value.clone().resolve(&Schema::TimestampMillis).unwrap();
         assert_eq!(
-            value.resolve(&Schema::Float).unwrap_err().to_string(),
-            r#"Expected Value::Float, Value::Double, Value::Int, Value::Long or Value::String ("NaN", "INF", "Infinity", "-INF" or "-Infinity"), got: TimestampMillis(10)"#
+            value.resolve(&Schema::Boolean).unwrap_err().to_string(),
+            "Expected Value::Boolean, got: TimestampMillis(10)"
         );
 
         let value = Value::Float(10.0f32);
@@ -2405,8 +2485,8 @@ mod tests {
             .resolve(&Schema::LocalTimestampMillis)
             .unwrap();
         assert_eq!(
-            value.resolve(&Schema::Float).unwrap_err().to_string(),
-            r#"Expected Value::Float, Value::Double, Value::Int, Value::Long or Value::String ("NaN", "INF", "Infinity", "-INF" or "-Infinity"), got: LocalTimestampMillis(10)"#
+            value.resolve(&Schema::Boolean).unwrap_err().to_string(),
+            "Expected Value::Boolean, got: LocalTimestampMillis(10)"
         );
 
         let value = Value::Float(10.0f32);

@@ -261,26 +261,22 @@ impl UnionSchema {
         let named = named.and_then(|kind| {
             // Every named type needs to be checked against a value until one matches
 
-            self.named_index
-                .iter()
-                .copied()
-                .map(|i| (i, &self.schemas[i]))
-                .filter(|(_i, s)| {
-                    let s_kind = schema_to_base_schemakind(s);
-                    s_kind == kind || s_kind == SchemaKind::Ref
-                })
-                .find(|(_i, schema)| {
-                    let namespace = schema.namespace().or(enclosing_namespace);
-
-                    // TODO: Do this without the clone
-                    value
-                        .clone()
-                        .resolve_internal(schema, known_schemata, namespace, None)
-                        .is_ok()
-                })
+            Self::find_resolvable(
+                self.named_index
+                    .iter()
+                    .copied()
+                    .map(|i| (i, &self.schemas[i]))
+                    .filter(|(_i, s)| {
+                        let s_kind = schema_to_base_schemakind(s);
+                        s_kind == kind || s_kind == SchemaKind::Ref
+                    }),
+                value,
+                known_schemata,
+                enclosing_namespace,
+            )
         });
 
-        match (unnamed, named) {
+        let found = match (unnamed, named) {
             (Some((u_i, _)), Some((n_i, _))) if u_i < n_i => unnamed,
             (Some(_), Some(_)) => named,
             (Some(_), None) => unnamed,
@@ -297,7 +293,58 @@ impl UnionSchema {
                         .is_ok()
                 })
             }
+        };
+
+        // These can be stored as more than one type or be promoted to `string`, so the plain type
+        // found above can be next to the logical type: `["string", {"type": "fixed", "size": 16,
+        // "logicalType": "uuid", ..}]`. The logical type is the better match.
+        if matches!(
+            value,
+            types::Value::Decimal(_) | types::Value::BigDecimal(_) | types::Value::Uuid(_)
+        ) {
+            let logical = self.schemas.iter().enumerate().filter(|(_i, s)| {
+                matches!(
+                    s.discriminant(),
+                    SchemaKind::Decimal
+                        | SchemaKind::BigDecimal
+                        | SchemaKind::Uuid
+                        | SchemaKind::Ref
+                )
+            });
+            let candidates = found.into_iter().chain(logical);
+            Self::find_resolvable(candidates, value, known_schemata, enclosing_namespace).or(found)
+        } else {
+            found
         }
+    }
+
+    /// Find the first schema that `value` resolves to.
+    ///
+    /// A logical type also resolves to the plain type it's stored as, so a schema that keeps the
+    /// logical types goes before one that doesn't.
+    fn find_resolvable<'s, S: Borrow<Schema> + Debug>(
+        schemas: impl Iterator<Item = (usize, &'s Schema)>,
+        value: &types::Value,
+        known_schemata: &HashMap<Name, S>,
+        enclosing_namespace: NamespaceRef,
+    ) -> Option<(usize, &'s Schema)> {
+        let mut plain = None;
+        for (index, schema) in schemas {
+            let namespace = schema.namespace().or(enclosing_namespace);
+
+            // TODO: Do this without the clone
+            if let Ok(resolved) =
+                value
+                    .clone()
+                    .resolve_internal(schema, known_schemata, namespace, None)
+            {
+                if value.keeps_logical_types(&resolved) {
+                    return Some((index, schema));
+                }
+                plain = plain.or(Some((index, schema)));
+            }
+        }
+        plain
     }
 
     /// Convert a value to a [`SchemaKind`] stripping logical types to their base type.
