@@ -314,22 +314,24 @@ mod tests {
         Ok(())
     }
 
-    /// `ENCODED` with `empty_block` and the sync marker inserted before its only data block, twice,
-    /// and after it.
-    fn encoded_with_empty_blocks(empty_block: &[u8]) -> Vec<u8> {
+    /// `ENCODED` with its only data block twice, `empty_block` and the sync marker inserted twice
+    /// before each of them, and once at the end.
+    fn avro_rs_789_encoded_with_empty_blocks(empty_block: &[u8]) -> Vec<u8> {
         let (header, data_block) = ENCODED.split_at(ENCODED.len() - 28);
         let empty = [empty_block, &read_marker(ENCODED)].concat();
-        [header, &empty, &empty, data_block, &empty].concat()
+        let data = [&empty, &empty, data_block].concat();
+        [header, &data, &data, &empty].concat()
     }
 
     #[test]
-    fn test_reader_skips_empty_blocks() -> TestResult {
-        let expected = Reader::new(ENCODED)?.collect::<AvroResult<Vec<_>>>()?;
-        assert_eq!(expected.len(), 2);
+    fn avro_rs_789_reader_skips_empty_blocks() -> TestResult {
+        let block = Reader::new(ENCODED)?.collect::<AvroResult<Vec<_>>>()?;
+        assert_eq!(block.len(), 2);
+        let expected = [&block[..], &block].concat();
 
         // An object count of 0, with a block size of 0 and of 3
         for empty_block in [&[0, 0][..], &[0, 6, 1, 2, 3]] {
-            let input = encoded_with_empty_blocks(empty_block);
+            let input = avro_rs_789_encoded_with_empty_blocks(empty_block);
             let mut reader = Reader::new(&input[..])?;
             assert_eq!(reader.by_ref().collect::<AvroResult<Vec<_>>>()?, expected);
             assert!(reader.next().is_none());
@@ -339,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reader_deser_skips_empty_blocks() -> TestResult {
+    fn avro_rs_789_reader_deser_skips_empty_blocks() -> TestResult {
         #[derive(Debug, PartialEq, serde::Deserialize)]
         #[serde(rename = "test")]
         struct Test {
@@ -347,17 +349,18 @@ mod tests {
             b: String,
         }
 
-        let input = encoded_with_empty_blocks(&[0, 0]);
+        let input = avro_rs_789_encoded_with_empty_blocks(&[0, 0]);
         let reader = Reader::new(&input[..])?.into_deser_iter::<Test>();
-        let expected = [(27, "foo"), (42, "bar")].map(|(a, b)| Test { a, b: b.into() });
+        let expected = [(27, "foo"), (42, "bar"), (27, "foo"), (42, "bar")]
+            .map(|(a, b)| Test { a, b: b.into() });
         assert_eq!(reader.collect::<AvroResult<Vec<_>>>()?, expected);
 
         Ok(())
     }
 
     #[test]
-    fn test_reader_checks_marker_of_empty_block() -> TestResult {
-        let mut input = encoded_with_empty_blocks(&[0, 0]);
+    fn avro_rs_789_reader_checks_marker_of_empty_block() -> TestResult {
+        let mut input = avro_rs_789_encoded_with_empty_blocks(&[0, 0]);
         *input.last_mut().unwrap() ^= 0xFF;
 
         let last = Reader::new(&input[..])?.last().unwrap();
