@@ -137,6 +137,21 @@ pub fn name_expr(name: &str) -> TokenStream {
     }
 }
 
+/// Define a named schema that belongs to an enum only once, every next use becomes a `Schema::Ref`.
+///
+/// The variable `name: Name` is defined for `schema_expr`.
+pub fn define_once_expr(name: &str, schema_expr: &TokenStream) -> TokenStream {
+    let name_expr = name_expr(name);
+    quote! {{
+        let name = #name_expr;
+        if ::apache_avro::serde::is_first_use_in::<Self>(named_schemas, &name) {
+            #schema_expr
+        } else {
+            ::apache_avro::schema::Schema::Ref{name}
+        }
+    }}
+}
+
 pub fn rename_ident(
     ident: &Ident,
     rename: Option<String>,

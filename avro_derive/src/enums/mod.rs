@@ -25,7 +25,7 @@ use crate::attributes::{FieldDefault, FieldOptions, NamedTypeOptions, Repr, Vari
 use crate::case::RenameRule;
 use crate::fields::{field_to_schema_expr, named_fields_to_schema, unnamed_fields_to_schema};
 use crate::implementation::Implementation;
-use crate::utils::{name_expr, rename_ident};
+use crate::utils::{define_once_expr, rename_ident};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::spanned::Spanned;
@@ -236,10 +236,12 @@ fn variant_to_schema_expr(
                         schema_type: SchemaType::Named(&name),
                     })
                     .map_err(|m| vec![syn::Error::new(variant_span, m)])?;
-                    let name_expr = name_expr(&name);
-                    Ok(quote! {
-                        ::apache_avro::schema::Schema::record(#name_expr).build().expect("Unreachable!")
-                    })
+                    Ok(define_once_expr(
+                        &name,
+                        &quote! {
+                            ::apache_avro::schema::Schema::record(name).build().expect("Unreachable!")
+                        },
+                    ))
                 }
             }
         }

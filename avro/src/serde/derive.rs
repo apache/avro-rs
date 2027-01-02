@@ -365,6 +365,39 @@ pub trait AvroSchemaComponent {
     }
 }
 
+/// Check if this is the first time that the enum `T` defines the schema `name`.
+///
+/// The schemas for the variants of an enum are named after the variant. Different enums often use the
+/// same variant names, so finding `name` in `named_schemas` does not mean that it is the same schema.
+/// That's why the enum is remembered together with the name.
+///
+/// This is public so the derive macro can use it for enums
+#[doc(hidden)]
+pub fn is_first_use_in<T: ?Sized>(named_schemas: &mut HashSet<Name>, name: &Name) -> bool {
+    named_schemas.insert(Name::defined_by::<T>(name))
+}
+
+/// Create the schema for an enum `T` that is an unnamed union.
+///
+/// A union can't be referenced, so it has to be written out every time. That's impossible if the union
+/// contains itself without a named schema in between, like `enum Json { Number(i64), Array(Vec<Json>) }`.
+/// In that case this returns `None` instead of recursing forever.
+///
+/// This is public so the derive macro can use it for `#[avro(repr = "bare_union")]`
+#[doc(hidden)]
+pub fn bare_union_in_ctxt<T: ?Sized>(
+    named_schemas: &mut HashSet<Name>,
+    schema_fn: impl FnOnce(&mut HashSet<Name>) -> Schema,
+) -> Option<Schema> {
+    let key = Name::union_in_progress::<T>(named_schemas);
+    if !named_schemas.insert(key.clone()) {
+        return None;
+    }
+    let schema = schema_fn(named_schemas);
+    named_schemas.remove(&key);
+    Some(schema)
+}
+
 /// Get the record fields from `schema_fn` without polluting `named_schemas` or causing duplicate names
 ///
 /// This is public so the derive macro can use it for `#[avro(with = ||)]` and `#[avro(with = path)]`
