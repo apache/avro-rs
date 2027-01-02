@@ -23,7 +23,7 @@ use crate::utils::{
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Expr, Field, FieldsNamed, FieldsUnnamed, Type};
+use syn::{Expr, Field, FieldsNamed, FieldsUnnamed, Type, TypeGroup, TypeParen};
 
 pub fn field_to_schema_expr(field: &Field, with: &With) -> Result<TokenStream, Vec<syn::Error>> {
     match with {
@@ -100,8 +100,19 @@ pub fn field_to_field_default_expr(
     }
 }
 
+/// Returns the type inside any parentheses and invisible groups.
+///
+/// The compiler puts an invisible group around a type that was passed to a `macro_rules!` macro as `$t:ty`.
+fn ungroup(mut ty: &Type) -> &Type {
+    while let Type::Group(TypeGroup { elem, .. }) | Type::Paren(TypeParen { elem, .. }) = ty {
+        ty = elem;
+    }
+    ty
+}
+
 /// Takes in the Tokens of a type and returns the tokens of an expression with return type `Schema`
 fn type_to_schema_expr(ty: &Type) -> Result<TokenStream, Vec<syn::Error>> {
+    let ty = ungroup(ty);
     match ty {
         Type::Array(_) | Type::Slice(_) | Type::Path(_) | Type::Reference(_) => Ok(
             quote! {<#ty as :: apache_avro::AvroSchemaComponent>::get_schema_in_ctxt(named_schemas, enclosing_namespace)},
@@ -124,6 +135,7 @@ fn type_to_schema_expr(ty: &Type) -> Result<TokenStream, Vec<syn::Error>> {
 }
 
 fn type_to_record_fields_expr(ty: &Type) -> Result<TokenStream, Vec<syn::Error>> {
+    let ty = ungroup(ty);
     match ty {
         Type::Array(_) | Type::Slice(_) | Type::Path(_) | Type::Reference(_) => Ok(
             quote! {<#ty as :: apache_avro::AvroSchemaComponent>::get_record_fields_in_ctxt(named_schemas, enclosing_namespace)},
@@ -146,6 +158,7 @@ fn type_to_record_fields_expr(ty: &Type) -> Result<TokenStream, Vec<syn::Error>>
 }
 
 fn type_to_field_default_expr(ty: &Type) -> Result<TokenStream, Vec<syn::Error>> {
+    let ty = ungroup(ty);
     match ty {
         Type::Array(_) | Type::Slice(_) | Type::Path(_) | Type::Reference(_) => {
             Ok(quote! {<#ty as :: apache_avro::AvroSchemaComponent>::field_default()})
@@ -401,11 +414,50 @@ pub fn unnamed_fields_to_record_fields(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use syn::parse_quote;
 
     #[test]
     fn test_trait_cast() {
         assert_eq!(type_to_schema_expr(&syn::parse2::<Type>(quote!{i32}).unwrap()).unwrap().to_string(), quote!{<i32 as :: apache_avro::AvroSchemaComponent>::get_schema_in_ctxt(named_schemas, enclosing_namespace)}.to_string());
         assert_eq!(type_to_schema_expr(&syn::parse2::<Type>(quote!{Vec<T>}).unwrap()).unwrap().to_string(), quote!{<Vec<T> as :: apache_avro::AvroSchemaComponent>::get_schema_in_ctxt(named_schemas, enclosing_namespace)}.to_string());
         assert_eq!(type_to_schema_expr(&syn::parse2::<Type>(quote!{AnyType}).unwrap()).unwrap().to_string(), quote!{<AnyType as :: apache_avro::AvroSchemaComponent>::get_schema_in_ctxt(named_schemas, enclosing_namespace)}.to_string());
+    }
+
+    #[test]
+    fn avro_rs_814_ungroup() {
+        let group = |elem: Type| {
+            Type::Group(TypeGroup {
+                attrs: Vec::new(),
+                group_token: Default::default(),
+                elem: Box::new(elem),
+            })
+        };
+
+        let expected = type_to_schema_expr(&parse_quote!(i32)).unwrap().to_string();
+        for ty in [
+            group(parse_quote!(i32)),
+            parse_quote!((i32)),
+            group(group(parse_quote!((i32)))),
+        ] {
+            assert_eq!(type_to_schema_expr(&ty).unwrap().to_string(), expected);
+        }
+
+        // Unsupported types give the same error with and without a group
+        for ty in [
+            parse_quote!((i32, i32)),
+            parse_quote!(*const i32),
+            parse_quote!(fn()),
+        ] as [Type; 3]
+        {
+            for to_expr in [
+                type_to_schema_expr,
+                type_to_record_fields_expr,
+                type_to_field_default_expr,
+            ] {
+                let expected = to_expr(&ty).unwrap_err()[0].to_string();
+                let actual = to_expr(&group(ty.clone())).unwrap_err()[0].to_string();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 }
