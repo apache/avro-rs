@@ -47,6 +47,7 @@ use serde::{
 };
 use serde_json::{Map, Value as JsonValue};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt::Formatter;
 use std::num::NonZero;
 use std::{
@@ -358,12 +359,16 @@ impl Debug for FixedSchema {
 }
 
 impl FixedSchema {
-    fn serialize_to_map<S>(&self, mut map: S::SerializeMap) -> Result<S::SerializeMap, S::Error>
+    fn serialize_to_map<'s, S>(
+        &'s self,
+        mut map: S::SerializeMap,
+        context: SerializeContext<'s, '_>,
+    ) -> Result<S::SerializeMap, S::Error>
     where
         S: Serializer,
     {
         map.serialize_entry("type", "fixed")?;
-        if let Some(n) = self.name.namespace() {
+        if let Some(n) = context.define(&self.name).0 {
             map.serialize_entry("namespace", n)?;
         }
         map.serialize_entry("name", &self.name.name())?;
@@ -915,13 +920,94 @@ impl Schema {
     }
 }
 
+/// The part of the surrounding schema that decides how a [`Name`] has to be written.
+#[derive(Clone, Copy)]
+struct SerializeContext<'s, 'c> {
+    /// The namespace a name without a namespace would inherit when it is parsed again.
+    enclosing_namespace: NamespaceRef<'s>,
+    /// The named schemas that are already written.
+    defined_names: &'c RefCell<HashSet<&'s Name>>,
+}
+
+impl<'s> SerializeContext<'s, '_> {
+    /// Remember that the definition of `name` is being written.
+    ///
+    /// Returns the value for its `namespace` attribute and the context for its fields.
+    /// A name without a namespace needs an explicit empty one if it would inherit otherwise.
+    fn define(self, name: &'s Name) -> (NamespaceRef<'s>, Self) {
+        self.defined_names.borrow_mut().insert(name);
+        let namespace = name.namespace();
+        (
+            namespace.or(self.enclosing_namespace.map(|_| "")),
+            Self {
+                enclosing_namespace: namespace,
+                ..self
+            },
+        )
+    }
+
+    /// The string that refers to the schema `name`.
+    ///
+    /// A name without a namespace is written without a dot, like the Java SDK does. It only needs
+    /// a leading dot if the enclosing namespace has a schema with the same name.
+    fn reference(self, name: &Name) -> String {
+        let inherited = name.fully_qualified_name(self.enclosing_namespace);
+        let defined_names = self.defined_names.borrow();
+        if *inherited != *name
+            && defined_names.contains(name)
+            && defined_names.contains(&*inherited)
+        {
+            format!(".{name}")
+        } else {
+            name.fullname(None)
+        }
+    }
+}
+
+/// Serializes `T` as a part of the schema described by the [`SerializeContext`].
+struct WithContext<'s, 'c, T: ?Sized>(&'s T, SerializeContext<'s, 'c>);
+
 impl Serialize for Schema {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        match &self {
-            Schema::Ref { name } => serializer.serialize_str(&name.fullname(None)),
+        let context = SerializeContext {
+            enclosing_namespace: None,
+            defined_names: &RefCell::default(),
+        };
+        WithContext(self, context).serialize(serializer)
+    }
+}
+
+impl Serialize for WithContext<'_, '_, [RecordField]> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Self(fields, context) = *self;
+        serializer.collect_seq(fields.iter().map(|field| WithContext(field, context)))
+    }
+}
+
+impl Serialize for WithContext<'_, '_, RecordField> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Self(field, context) = *self;
+        field.serialize_with_type(&WithContext(&field.schema, context), serializer)
+    }
+}
+
+impl Serialize for WithContext<'_, '_, Schema> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Self(schema, context) = *self;
+        match schema {
+            Schema::Ref { name } => serializer.serialize_str(&context.reference(name)),
             Schema::Null => serializer.serialize_str("null"),
             Schema::Boolean => serializer.serialize_str("boolean"),
             Schema::Int => serializer.serialize_str("int"),
@@ -933,7 +1019,7 @@ impl Serialize for Schema {
             Schema::Array(ArraySchema { items, attributes }) => {
                 let mut map = serializer.serialize_map(Some(2 + attributes.len()))?;
                 map.serialize_entry("type", "array")?;
-                map.serialize_entry("items", items)?;
+                map.serialize_entry("items", &WithContext(&**items, context))?;
                 for (key, value) in attributes {
                     map.serialize_entry(key, value)?;
                 }
@@ -942,7 +1028,7 @@ impl Serialize for Schema {
             Schema::Map(MapSchema { types, attributes }) => {
                 let mut map = serializer.serialize_map(Some(2 + attributes.len()))?;
                 map.serialize_entry("type", "map")?;
-                map.serialize_entry("values", types)?;
+                map.serialize_entry("values", &WithContext(&**types, context))?;
                 for (key, value) in attributes {
                     map.serialize_entry(key, value)?;
                 }
@@ -952,7 +1038,7 @@ impl Serialize for Schema {
                 let variants = inner.variants();
                 let mut seq = serializer.serialize_seq(Some(variants.len()))?;
                 for v in variants {
-                    seq.serialize_element(v)?;
+                    seq.serialize_element(&WithContext(v, context))?;
                 }
                 seq.end()
             }
@@ -966,7 +1052,8 @@ impl Serialize for Schema {
             }) => {
                 let mut map = serializer.serialize_map(None)?;
                 map.serialize_entry("type", "record")?;
-                if let Some(ref n) = name.namespace() {
+                let (namespace, field_context) = context.define(name);
+                if let Some(n) = namespace {
                     map.serialize_entry("namespace", n)?;
                 }
                 map.serialize_entry("name", &name.name())?;
@@ -976,7 +1063,7 @@ impl Serialize for Schema {
                 if let Some(aliases) = aliases {
                     map.serialize_entry("aliases", aliases)?;
                 }
-                map.serialize_entry("fields", fields)?;
+                map.serialize_entry("fields", &WithContext(&**fields, field_context))?;
                 for attr in attributes {
                     map.serialize_entry(attr.0, attr.1)?;
                 }
@@ -992,7 +1079,7 @@ impl Serialize for Schema {
             }) => {
                 let mut map = serializer.serialize_map(None)?;
                 map.serialize_entry("type", "enum")?;
-                if let Some(ref n) = name.namespace() {
+                if let Some(n) = context.define(name).0 {
                     map.serialize_entry("namespace", n)?;
                 }
                 map.serialize_entry("name", &name.name())?;
@@ -1014,7 +1101,7 @@ impl Serialize for Schema {
             }
             Schema::Fixed(fixed_schema) => {
                 let mut map = serializer.serialize_map(None)?;
-                map = fixed_schema.serialize_to_map::<S>(map)?;
+                map = fixed_schema.serialize_to_map::<S>(map, context)?;
                 map.end()
             }
             Schema::Decimal(DecimalSchema {
@@ -1025,7 +1112,7 @@ impl Serialize for Schema {
                 let mut map = serializer.serialize_map(None)?;
                 match inner {
                     InnerDecimalSchema::Fixed(fixed_schema) => {
-                        map = fixed_schema.serialize_to_map::<S>(map)?;
+                        map = fixed_schema.serialize_to_map::<S>(map, context)?;
                     }
                     InnerDecimalSchema::Bytes => {
                         map.serialize_entry("type", "bytes")?;
@@ -1053,7 +1140,7 @@ impl Serialize for Schema {
                         map.serialize_entry("type", "string")?;
                     }
                     UuidSchema::Fixed(fixed_schema) => {
-                        map = fixed_schema.serialize_to_map::<S>(map)?;
+                        map = fixed_schema.serialize_to_map::<S>(map, context)?;
                     }
                 }
                 map.serialize_entry("logicalType", "uuid")?;
@@ -1116,7 +1203,7 @@ impl Serialize for Schema {
             Schema::Duration(fixed) => {
                 let map = serializer.serialize_map(None)?;
 
-                let mut map = fixed.serialize_to_map::<S>(map)?;
+                let mut map = fixed.serialize_to_map::<S>(map, context)?;
                 map.serialize_entry("logicalType", "duration")?;
                 map.end()
             }
@@ -1130,7 +1217,8 @@ impl Serialize for Schema {
 fn parsing_canonical_form(schema: &JsonValue, defined_names: &mut HashSet<String>) -> String {
     match schema {
         JsonValue::Object(map) => pcf_map(map, defined_names),
-        JsonValue::String(s) => pcf_string(s),
+        // A leading dot only says that the name has no namespace, it is not part of the fullname.
+        JsonValue::String(s) => pcf_string(s.strip_prefix('.').unwrap_or(s)),
         JsonValue::Array(v) => pcf_array(v, defined_names),
         json => panic!("got invalid JSON value for canonical form of schema: {json}"),
     }
@@ -1147,7 +1235,10 @@ fn pcf_map(schema: &Map<String, JsonValue>, defined_names: &mut HashSet<String>)
     }
 
     let name = if is_named_type(typ) {
-        let ns = schema.get("namespace").and_then(|v| v.as_str());
+        let ns = schema
+            .get("namespace")
+            .and_then(|v| v.as_str())
+            .filter(|ns| !ns.is_empty());
         let raw_name = schema.get("name").and_then(|v| v.as_str());
         Some(format!(
             "{}{}",
@@ -2416,6 +2507,192 @@ mod tests {
         } else {
             panic!("Expected a record schema!");
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_808_empty_namespace_in_namespaced_record_round_trip() -> TestResult {
+        // All of these are used as the type of a field in the record `n.R`
+        let field_types = [
+            r#"{"type":"record","name":"I","namespace":"","fields":[{"name":"a","type":"int"}]}"#,
+            r#"{"type":"enum","name":"I","namespace":"","symbols":["A"]}"#,
+            r#"{"type":"fixed","name":"I","namespace":"","size":4}"#,
+            // Fixed schemas with a logical type
+            r#"{"type":"fixed","name":"I","namespace":"","size":16,"logicalType":"uuid"}"#,
+            r#"{"type":"fixed","name":"I","namespace":"","size":12,"logicalType":"duration"}"#,
+            r#"{"type":"fixed","name":"I","namespace":"","size":8,"logicalType":"decimal","precision":9,"scale":2}"#,
+            // Inside other types
+            r#"{"type":"array","items":{"type":"fixed","name":"I","namespace":"","size":4}}"#,
+            r#"{"type":"map","values":{"type":"fixed","name":"I","namespace":"","size":4}}"#,
+            r#"["null",{"type":"fixed","name":"I","namespace":"","size":4}]"#,
+            // The leading dot also means that there is no namespace
+            r#"{"type":"fixed","name":".I","size":4}"#,
+            // References, from a namespaced record and from the record itself
+            r#"["null",{"type":"enum","name":"I","namespace":"","symbols":["A"]},
+                {"type":"record","name":"S","fields":[{"name":"i","type":".I"},{"name":"r","type":["null","R"]}]}]"#,
+            r#"{"type":"record","name":"I","namespace":"","fields":[{"name":"next","type":["null","I"]}]}"#,
+            r#"{"type":"record","name":"I","namespace":"","fields":[{"name":"outer","type":["null","n.R"]}]}"#,
+            // Several levels deep, with and without a namespace
+            r#"{"type":"record","name":"I","namespace":"","fields":[
+                {"name":"a","type":{"type":"fixed","name":"J","size":1}},
+                {"name":"b","type":{"type":"record","name":"K","namespace":"m.k","fields":[
+                    {"name":"a","type":{"type":"enum","name":"L","namespace":"","symbols":["A"]}},
+                    {"name":"b","type":{"type":"array","items":".I"}},
+                    {"name":"c","type":{"type":"fixed","name":"M","size":1}}]}},
+                {"name":"c","type":"J"}]}"#,
+            // The same name with and without a namespace
+            r#"["null",{"type":"fixed","name":"F","namespace":"","size":1},
+                {"type":"record","name":"S","fields":[
+                    {"name":"a","type":{"type":"fixed","name":"F","size":2}},
+                    {"name":"b","type":"F"},
+                    {"name":"c","type":".F"}]}]"#,
+        ];
+
+        for field_type in field_types {
+            let schema = Schema::parse_str(&format!(
+                r#"{{"type":"record","name":"R","namespace":"n","fields":[{{"name":"x","type":{field_type}}}]}}"#
+            ))?;
+
+            let serialized = serde_json::to_string(&schema)?;
+            let parsed = Schema::parse_str(&serialized)?;
+
+            assert_eq!(schema, parsed, "{serialized}");
+            assert_eq!(schema.canonical_form(), parsed.canonical_form());
+            assert_eq!(serialized, serde_json::to_string(&parsed)?);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_808_empty_namespace_is_only_serialized_when_needed() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{"type":"record","name":"R","namespace":"n","fields":[
+                {"name":"a","type":{"type":"record","name":"I","namespace":"","fields":[
+                    {"name":"b","type":{"type":"fixed","name":"J","namespace":"","size":1}},
+                    {"name":"c","type":"J"}]}},
+                {"name":"d","type":".J"},
+                {"name":"e","type":{"type":"fixed","name":"K","size":1}},
+                {"name":"f","type":"K"}]}"#,
+        )?;
+        assert_eq!(
+            serde_json::to_string(&schema)?,
+            concat!(
+                r#"{"type":"record","namespace":"n","name":"R","fields":["#,
+                r#"{"name":"a","type":{"type":"record","namespace":"","name":"I","fields":["#,
+                r#"{"name":"b","type":{"type":"fixed","name":"J","size":1}},"#,
+                r#"{"name":"c","type":"J"}]}},"#,
+                r#"{"name":"d","type":"J"},"#,
+                r#"{"name":"e","type":{"type":"fixed","namespace":"n","name":"K","size":1}},"#,
+                r#"{"name":"f","type":"n.K"}]}"#
+            )
+        );
+        assert_eq!(
+            schema.canonical_form(),
+            concat!(
+                r#"{"name":"n.R","type":"record","fields":["#,
+                r#"{"name":"a","type":{"name":"I","type":"record","fields":["#,
+                r#"{"name":"b","type":{"name":"J","type":"fixed","size":1}},"#,
+                r#"{"name":"c","type":"J"}]}},"#,
+                r#"{"name":"d","type":"J"},"#,
+                r#"{"name":"e","type":{"name":"n.K","type":"fixed","size":1}},"#,
+                r#"{"name":"f","type":"n.K"}]}"#
+            )
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_808_reference_without_namespace_is_only_ambiguous_if_both_names_exist() -> TestResult
+    {
+        let schema = Schema::parse_str(
+            r#"["null",{"type":"fixed","name":"F","size":1},
+                {"type":"record","name":"R","namespace":"n","fields":[
+                    {"name":"a","type":"F"},
+                    {"name":"b","type":{"type":"fixed","name":"F","size":2}},
+                    {"name":"c","type":"F"},
+                    {"name":"d","type":".F"}]}]"#,
+        )?;
+        assert_eq!(
+            serde_json::to_string(&schema)?,
+            concat!(
+                r#"["null",{"type":"fixed","name":"F","size":1},"#,
+                r#"{"type":"record","namespace":"n","name":"R","fields":["#,
+                r#"{"name":"a","type":"F"},"#,
+                r#"{"name":"b","type":{"type":"fixed","namespace":"n","name":"F","size":2}},"#,
+                r#"{"name":"c","type":"n.F"},"#,
+                r#"{"name":"d","type":".F"}]}]"#
+            )
+        );
+        // The fullname in the canonical form has no leading dot
+        assert!(
+            schema
+                .canonical_form()
+                .ends_with(r#"{"name":"c","type":"n.F"},{"name":"d","type":"F"}]}]"#)
+        );
+
+        // A name that exists in neither of the two is still an error
+        let error = Schema::parse_str(
+            r#"{"type":"record","name":"R","namespace":"n","fields":[{"name":"a","type":"F"}]}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Unknown primitive type: n.F");
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_808_relative_reference_in_manually_built_schema_is_not_changed() -> TestResult {
+        let schema = Schema::record(Name::new("n.Node")?)
+            .fields(vec![
+                RecordField::builder()
+                    .name("children")
+                    .schema(
+                        Schema::array(Schema::Ref {
+                            name: Name::new("Node")?,
+                        })
+                        .build(),
+                    )
+                    .build(),
+            ])
+            .build()?;
+
+        let serialized = serde_json::to_string(&schema)?;
+        assert_eq!(
+            serialized,
+            r#"{"type":"record","namespace":"n","name":"Node","fields":[{"name":"children","type":{"type":"array","items":"Node"}}]}"#
+        );
+        Schema::parse_str(&serialized)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn avro_rs_808_empty_namespace_survives_writing_and_reading_a_file() -> TestResult {
+        let schema = Schema::parse_str(
+            r#"{"type":"record","name":"R","namespace":"n","fields":[
+                {"name":"x","type":{"type":"record","name":"I","namespace":"","fields":[{"name":"a","type":"int"}]}},
+                {"name":"y","type":".I"}]}"#,
+        )?;
+        let inner = |a| types::Value::Record(vec![("a".to_string(), types::Value::Int(a))]);
+        let value = types::Value::Record(vec![
+            ("x".to_string(), inner(1)),
+            ("y".to_string(), inner(2)),
+        ]);
+
+        let mut writer = crate::Writer::new(&schema, Vec::new())?;
+        writer.append_value(value.clone())?;
+        let file = writer.into_inner()?;
+
+        let reader = crate::Reader::new(&file[..])?;
+        assert_eq!(reader.writer_schema(), &schema);
+        assert_eq!(
+            reader.writer_schema().fingerprint::<Rabin>().to_string(),
+            schema.fingerprint::<Rabin>().to_string()
+        );
+        assert_eq!(reader.collect::<Result<Vec<_>, _>>()?, vec![value]);
 
         Ok(())
     }
