@@ -189,9 +189,24 @@ impl Serialize for RecordField {
     where
         S: Serializer,
     {
+        self.serialize_with_type(&self.schema, serializer)
+    }
+}
+
+impl RecordField {
+    /// Serialize this field with `schema` as the value of the `type` attribute.
+    pub(in crate::schema) fn serialize_with_type<T, S>(
+        &self,
+        schema: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        T: Serialize,
+        S: Serializer,
+    {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("name", &self.name)?;
-        map.serialize_entry("type", &self.schema)?;
+        map.serialize_entry("type", schema)?;
 
         if let Some(default) = &self.default {
             map.serialize_entry("default", default)?;

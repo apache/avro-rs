@@ -154,7 +154,18 @@ impl Parser {
         name: &str,
         enclosing_namespace: NamespaceRef,
     ) -> AvroResult<Schema> {
-        let fully_qualified_name = Name::new_with_enclosing_namespace(name, enclosing_namespace)?;
+        let mut fully_qualified_name =
+            Name::new_with_enclosing_namespace(name, enclosing_namespace)?;
+
+        // The Java SDK writes a reference to a schema without a namespace as just its name, even
+        // inside another namespace. So if the enclosing namespace doesn't have this name, try it
+        // without a namespace.
+        if !name.contains('.') && !self.is_known_name(&fully_qualified_name) {
+            let without_namespace = Name::new(name)?;
+            if self.is_known_name(&without_namespace) {
+                fully_qualified_name = without_namespace;
+            }
+        }
 
         if self.parsed_schemas.contains_key(&fully_qualified_name) {
             return Ok(Schema::Ref {
@@ -194,6 +205,13 @@ impl Parser {
         self.parsed_schemas.insert(full_name.clone(), parsed);
 
         Ok(Schema::Ref { name: full_name })
+    }
+
+    /// Is there a schema with this name that is parsed, being parsed or waiting to be parsed?
+    fn is_known_name(&self, name: &Name) -> bool {
+        self.parsed_schemas.contains_key(name)
+            || self.resolving_schemas.contains_key(name)
+            || self.input_schemas.contains_key(name)
     }
 
     fn parse_precision_and_scale(
