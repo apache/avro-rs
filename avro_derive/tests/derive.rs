@@ -2623,3 +2623,138 @@ fn avro_rs_752_derived_record_maps_field_aliases() {
         ])
     );
 }
+
+#[test]
+fn avro_rs_814_struct_from_macro() {
+    macro_rules! make {
+        ($name:ident, $t:ty) => {
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            struct $name {
+                value: $t,
+            }
+        };
+    }
+    make!(Reading, f64);
+    make!(Maybe, Option<i32>);
+    make!(Triple, [i32; 3]);
+    make!(Nested, Vec<Reading>);
+
+    assert_eq!(
+        serde_json::to_string(&Reading::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Reading","fields":[{"name":"value","type":"double"}]}"#
+    );
+    // The default of the type is used as well
+    assert_eq!(
+        serde_json::to_string(&Maybe::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Maybe","fields":[{"name":"value","type":["null","int"],"default":null}]}"#
+    );
+
+    serde_assert(Reading { value: 1.5 });
+    serde_assert(Maybe { value: None });
+    serde_assert(Maybe { value: Some(42) });
+    serde_assert(Triple { value: [1, 2, 3] });
+    serde_assert(Nested {
+        value: vec![Reading { value: 1.5 }, Reading { value: -2.0 }],
+    });
+}
+
+#[test]
+fn avro_rs_814_macro_type_inside_other_types() {
+    macro_rules! make {
+        ($name:ident, $borrowed:ident, $t:ty) => {
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            struct $name {
+                option: Option<$t>,
+                vec: Vec<$t>,
+                array: [$t; 3],
+            }
+
+            #[derive(AvroSchema, Serialize)]
+            struct $borrowed<'a> {
+                value: &'a $t,
+            }
+        };
+    }
+    make!(Owned, Borrowed, i32);
+
+    assert_eq!(
+        serde_json::to_string(&Owned::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Owned","fields":[{"name":"option","type":["null","int"],"default":null},{"name":"vec","type":{"type":"array","items":"int"}},{"name":"array","type":{"type":"record","name":"A3_i","fields":[{"name":"field_0","type":"int"},{"name":"field_1","type":"int"},{"name":"field_2","type":"int"}]}}]}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Borrowed::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Borrowed","fields":[{"name":"value","type":"int"}]}"#
+    );
+
+    serde_assert(Owned {
+        option: Some(1),
+        vec: vec![2, 3],
+        array: [4, 5, 6],
+    });
+    assert_eq!(ser(&Borrowed { value: &42 }), ser(&42));
+}
+
+#[test]
+fn avro_rs_814_tuple_struct_and_enum_from_macro() {
+    macro_rules! make {
+        ($tuple:ident, $transparent:ident, $data:ident, $t:ty) => {
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            struct $tuple($t, String);
+
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            #[serde(transparent)]
+            struct $transparent {
+                value: $t,
+            }
+
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            enum $data {
+                Newtype($t),
+                Tuple($t, $t),
+                Struct { value: $t },
+            }
+        };
+    }
+    make!(Pair, Transparent, Data, i64);
+
+    assert_eq!(
+        serde_json::to_string(&Pair::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Pair","fields":[{"name":"field_0","type":"long"},{"name":"field_1","type":"string"}]}"#
+    );
+    assert_eq!(Transparent::get_schema(), Schema::Long);
+
+    serde_assert(Pair(42, "42".into()));
+    serde_assert(Transparent { value: 42 });
+    serde_assert(Data::Newtype(1));
+    serde_assert(Data::Tuple(2, 3));
+    serde_assert(Data::Struct { value: 4 });
+}
+
+#[test]
+fn avro_rs_814_flatten_type_from_macro() {
+    #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+    struct Inner {
+        a: i32,
+    }
+
+    macro_rules! make {
+        ($name:ident, $t:ty) => {
+            #[derive(Debug, PartialEq, AvroSchema, Serialize, Deserialize)]
+            struct $name {
+                #[serde(flatten)]
+                inner: $t,
+                b: $t,
+            }
+        };
+    }
+    make!(Outer, Inner);
+
+    assert_eq!(
+        serde_json::to_string(&Outer::get_schema()).unwrap(),
+        r#"{"type":"record","name":"Outer","fields":[{"name":"a","type":"int"},{"name":"b","type":{"type":"record","name":"Inner","fields":[{"name":"a","type":"int"}]}}]}"#
+    );
+    serde_assert(Outer {
+        inner: Inner { a: 1 },
+        b: Inner { a: 2 },
+    });
+}
