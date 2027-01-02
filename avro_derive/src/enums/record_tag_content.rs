@@ -19,7 +19,7 @@ use crate::attributes::{NamedTypeOptions, Repr, VariantOptions};
 use crate::case::RenameRule;
 use crate::enums::{FieldVariants, variant_to_schema_expr};
 use crate::implementation::Implementation;
-use crate::utils::{aliases, json_value_expr, name_expr, preserve_optional, rename_ident};
+use crate::utils::{aliases, define_once_expr, json_value_expr, preserve_optional, rename_ident};
 use proc_macro2::{Ident, Span};
 use quote::quote;
 use std::collections::HashSet;
@@ -99,16 +99,22 @@ pub fn to_implementation(
             .map(|s| quote! { #s.to_string() }),
     );
     let enum_aliases = aliases(&container_attrs.aliases);
-    let tag_name_expr = name_expr(&tag);
+    let tag_schema_expr = define_once_expr(
+        &tag,
+        &quote! {
+            ::apache_avro::schema::Schema::r#enum(name, vec![#(#symbols.to_owned()),*]).build()
+        },
+    );
 
     let schema_expr = quote! {{
+        // The tag is the first field, so its schema has to be created before the content
+        let tag_schema = #tag_schema_expr;
+
         let mut builder = ::apache_avro::schema::UnionSchema::builder();
         #(builder.variant_ignore_duplicates(#variant_exprs).expect("Got two map or arrays with different inner types");)*
 
         let content_contains_null = builder.contains(&::apache_avro::schema::Schema::Null);
         let content_schema = ::apache_avro::schema::Schema::Union(builder.build());
-
-        let tag_schema = ::apache_avro::schema::Schema::r#enum(#tag_name_expr, vec![#(#symbols.to_owned()),*]).build();
 
         let mut fields = ::std::vec::Vec::with_capacity(2);
         fields.push(::apache_avro::schema::RecordField::builder()
@@ -133,13 +139,14 @@ pub fn to_implementation(
     }};
 
     let record_fields_expr = quote! {{
+        // The tag is the first field, so its schema has to be created before the content
+        let tag_schema = #tag_schema_expr;
+
         let mut builder = ::apache_avro::schema::UnionSchema::builder();
         #(builder.variant_ignore_duplicates(#variant_exprs).expect("Got two map or arrays with different inner types");)*
 
         let content_contains_null = builder.contains(&::apache_avro::schema::Schema::Null);
         let content_schema = ::apache_avro::schema::Schema::Union(builder.build());
-
-        let tag_schema = ::apache_avro::schema::Schema::r#enum(#tag_name_expr, vec![#(#symbols.to_owned()),*]).build();
 
         let mut fields = ::std::vec::Vec::with_capacity(2);
         fields.push(::apache_avro::schema::RecordField::builder()

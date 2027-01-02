@@ -24,7 +24,7 @@ use crate::{
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -176,6 +176,33 @@ impl Name {
             })
         } else {
             Cow::Borrowed(self)
+        }
+    }
+
+    /// Create a key for the schema `name` that is defined by the Rust type `T`.
+    ///
+    /// The `#` makes it an invalid name, so it will never be equal to the name of a schema.
+    pub(crate) fn defined_by<T: ?Sized>(name: &Name) -> Self {
+        Self {
+            namespace_and_name: format!("{}#{name}", std::any::type_name::<T>()).into(),
+            index_of_name: 0,
+        }
+    }
+
+    /// Create a key for the unnamed union of the Rust type `T`, while its variants are being created.
+    ///
+    /// The key contains the number of schemas that are defined at this point. If `T` is used inside of
+    /// itself and no schema was defined in between, the key already exists in `named_schemas`.
+    ///
+    /// Just like [`Name::defined_by`], this is never equal to the name of a schema.
+    pub(crate) fn union_in_progress<T: ?Sized>(named_schemas: &HashSet<Name>) -> Self {
+        let defined = named_schemas
+            .iter()
+            .filter(|name| !name.as_ref().ends_with('#'))
+            .count();
+        Self {
+            namespace_and_name: format!("{}#{defined}#", std::any::type_name::<T>()).into(),
+            index_of_name: 0,
         }
     }
 

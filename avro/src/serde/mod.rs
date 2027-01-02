@@ -125,4 +125,4 @@ pub use with::{
 };
 
 #[doc(hidden)]
-pub use derive::get_record_fields_in_ctxt;
+pub use derive::{bare_union_in_ctxt, get_record_fields_in_ctxt, is_first_use_in};

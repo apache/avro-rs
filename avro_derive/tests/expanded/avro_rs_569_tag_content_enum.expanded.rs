@@ -23,6 +23,31 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
             let enclosing_namespace = name.namespace();
             named_schemas.insert(name.clone());
             {
+                let tag_schema = {
+                    let name = ::apache_avro::schema::Name::new_with_enclosing_namespace(
+                            "bar",
+                            enclosing_namespace,
+                        )
+                        .expect("Unable to parse `bar` as a Name");
+                    if ::apache_avro::serde::is_first_use_in::<
+                        Self,
+                    >(named_schemas, &name) {
+                        ::apache_avro::schema::Schema::r#enum(
+                                name,
+                                ::alloc::boxed::box_assume_init_into_vec_unsafe(
+                                    ::alloc::intrinsics::write_box_via_move(
+                                        ::alloc::boxed::Box::new_uninit(),
+                                        ["One".to_owned(), "Two".to_owned()],
+                                    ),
+                                ),
+                            )
+                            .build()
+                    } else {
+                        ::apache_avro::schema::Schema::Ref {
+                            name,
+                        }
+                    }
+                };
                 let mut builder = ::apache_avro::schema::UnionSchema::builder();
                 builder
                     .variant_ignore_duplicates(::apache_avro::schema::Schema::Null)
@@ -35,20 +60,6 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
                 let content_schema = ::apache_avro::schema::Schema::Union(
                     builder.build(),
                 );
-                let tag_schema = ::apache_avro::schema::Schema::r#enum(
-                        ::apache_avro::schema::Name::new_with_enclosing_namespace(
-                                "bar",
-                                enclosing_namespace,
-                            )
-                            .expect("Unable to parse `bar` as a Name"),
-                        ::alloc::boxed::box_assume_init_into_vec_unsafe(
-                            ::alloc::intrinsics::write_box_via_move(
-                                ::alloc::boxed::Box::new_uninit(),
-                                ["One".to_owned(), "Two".to_owned()],
-                            ),
-                        ),
-                    )
-                    .build();
                 let mut fields = ::std::vec::Vec::with_capacity(2);
                 fields
                     .push(
@@ -88,6 +99,29 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
         enclosing_namespace: ::apache_avro::schema::NamespaceRef,
     ) -> ::std::option::Option<::std::vec::Vec<::apache_avro::schema::RecordField>> {
         {
+            let tag_schema = {
+                let name = ::apache_avro::schema::Name::new_with_enclosing_namespace(
+                        "bar",
+                        enclosing_namespace,
+                    )
+                    .expect("Unable to parse `bar` as a Name");
+                if ::apache_avro::serde::is_first_use_in::<Self>(named_schemas, &name) {
+                    ::apache_avro::schema::Schema::r#enum(
+                            name,
+                            ::alloc::boxed::box_assume_init_into_vec_unsafe(
+                                ::alloc::intrinsics::write_box_via_move(
+                                    ::alloc::boxed::Box::new_uninit(),
+                                    ["One".to_owned(), "Two".to_owned()],
+                                ),
+                            ),
+                        )
+                        .build()
+                } else {
+                    ::apache_avro::schema::Schema::Ref {
+                        name,
+                    }
+                }
+            };
             let mut builder = ::apache_avro::schema::UnionSchema::builder();
             builder
                 .variant_ignore_duplicates(::apache_avro::schema::Schema::Null)
@@ -98,20 +132,6 @@ impl ::apache_avro::AvroSchemaComponent for Foo {
             let content_contains_null = builder
                 .contains(&::apache_avro::schema::Schema::Null);
             let content_schema = ::apache_avro::schema::Schema::Union(builder.build());
-            let tag_schema = ::apache_avro::schema::Schema::r#enum(
-                    ::apache_avro::schema::Name::new_with_enclosing_namespace(
-                            "bar",
-                            enclosing_namespace,
-                        )
-                        .expect("Unable to parse `bar` as a Name"),
-                    ::alloc::boxed::box_assume_init_into_vec_unsafe(
-                        ::alloc::intrinsics::write_box_via_move(
-                            ::alloc::boxed::Box::new_uninit(),
-                            ["One".to_owned(), "Two".to_owned()],
-                        ),
-                    ),
-                )
-                .build();
             let mut fields = ::std::vec::Vec::with_capacity(2);
             fields
                 .push(

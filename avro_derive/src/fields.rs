@@ -18,7 +18,7 @@
 use crate::attributes::{FieldDefault, FieldOptions, With};
 use crate::case::RenameRule;
 use crate::utils::{
-    aliases, field_aliases, json_value_expr, name_expr, preserve_optional, rename_ident,
+    aliases, define_once_expr, field_aliases, json_value_expr, preserve_optional, rename_ident,
 };
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -178,20 +178,21 @@ pub fn named_fields_to_schema(
 
     let record_doc = preserve_optional(doc.map(|s| quote! { #s.to_string() }));
     let record_aliases = aliases(the_aliases);
-    let name_expr = name_expr(name);
 
-    Ok(quote! {
+    let schema_expr = quote! {
         ::apache_avro::schema::Schema::Record(
             ::apache_avro::schema::RecordSchema::builder()
                 .aliases(#record_aliases)
                 .maybe_doc(#record_doc)
                 .fields(#record_fields_expr)
-                .name(#name_expr)
+                .name(name)
                 // Serde allows duplicate aliases
                 .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
                 .build().expect("Duplicate field names are not allowed")
         )
-    })
+    };
+
+    Ok(define_once_expr(name, &schema_expr))
 }
 
 pub fn unnamed_fields_to_schema(
@@ -216,21 +217,22 @@ pub fn unnamed_fields_to_schema(
 
     let record_doc = preserve_optional(doc.map(|s| quote! { #s.to_string() }));
     let record_aliases = aliases(the_aliases);
-    let name_expr = name_expr(name);
 
-    Ok(quote! {
+    let schema_expr = quote! {
         ::apache_avro::schema::Schema::Record(
             ::apache_avro::schema::RecordSchema::builder()
                 .aliases(#record_aliases)
                 .maybe_doc(#record_doc)
                 .fields(#record_fields_expr)
                 .attributes(#attributes_expr)
-                .name(#name_expr)
+                .name(name)
                 // Serde allows duplicate aliases
                 .quirks(::apache_avro::util::Quirks::ALLOW_DUPLICATE_ALIASES)
                 .build().expect("Duplicate field names are not allowed")
         )
-    })
+    };
+
+    Ok(define_once_expr(name, &schema_expr))
 }
 
 /// Returns an expression that resolves to a `Vec<RecordField>`.

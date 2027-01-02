@@ -18,7 +18,7 @@
 use crate::attributes::{NamedTypeOptions, Repr, VariantOptions};
 use crate::enums::{FieldVariants, SchemaType, variant_to_schema_expr};
 use crate::implementation::Implementation;
-use crate::utils::json_value_expr;
+use crate::utils::{json_value_expr, name_expr};
 use proc_macro2::Ident;
 use quote::quote;
 use std::collections::{BTreeSet, HashSet};
@@ -93,16 +93,21 @@ pub fn to_implementation(
         return Err(errors);
     }
 
-    let schema_expr = quote! {{
-        let mut builder = ::apache_avro::schema::UnionSchema::builder();
-        #(builder.variant(#variant_exprs).expect("Duplicate Schema found");)*
-        ::apache_avro::schema::Schema::Union(builder.build())
-    }};
+    // The name of the enum is not part of the schema, so it can't be used as a reference. The only
+    // exception is a recursive enum that can't be represented in Avro. The unresolvable reference
+    // makes sure that using that schema results in an error.
+    let name_expr = name_expr(&container_attrs.name);
+    let schema_expr = quote! {
+        ::apache_avro::serde::bare_union_in_ctxt::<Self>(named_schemas, |named_schemas| {
+            let mut builder = ::apache_avro::schema::UnionSchema::builder();
+            #(builder.variant(#variant_exprs).expect("Duplicate Schema found");)*
+            ::apache_avro::schema::Schema::Union(builder.build())
+        }).unwrap_or_else(|| ::apache_avro::schema::Schema::Ref { name: #name_expr })
+    };
 
-    Ok(Implementation::named(
+    Ok(Implementation::unnamed(
         ident,
         generics,
-        &container_attrs.name,
         schema_expr,
         None,
         container_attrs
